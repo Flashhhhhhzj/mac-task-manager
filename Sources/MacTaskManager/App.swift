@@ -2182,6 +2182,7 @@ struct PopoverKillButton: View {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(hover.isHovered ? TaskManagerStyle.hoveredSidebar : Color.clear)
                 }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("\(mode.rawValue) \(processName)")
@@ -2194,6 +2195,7 @@ struct PopoverKillButton: View {
 struct RunningApplicationsPopover: View {
     @ObservedObject var monitor: SystemMonitor
     @StateObject private var popoverState = RunningApplicationsPopoverState()
+    @State private var terminationError: String?
     @AppStorage(AppTheme.preferenceKey) private var appTheme = AppTheme.system.rawValue
 
     private let popoverWidth: CGFloat = 338
@@ -2236,6 +2238,16 @@ struct RunningApplicationsPopover: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(TaskManagerStyle.surface)
+            if let terminationError {
+                HStack {
+                    Text(terminationError)
+                        .font(.system(size: 12))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("关闭") { self.terminationError = nil }
+                }
+                .padding(10)
+                .background(TaskManagerStyle.headerCell)
+            }
         }
         .frame(width: popoverWidth, height: popoverHeight)
         .background(TaskManagerStyle.chrome)
@@ -2323,7 +2335,12 @@ struct RunningApplicationsPopover: View {
             HStack {
                 let mode = ProcessTerminationMode.current
                 PopoverKillButton(processName: process.name, mode: mode) {
-                    monitor.killProcess(pid: process.pid, mode: mode)
+                    guard monitor.killProcess(pid: process.pid, mode: mode) else {
+                        let reason = String(cString: strerror(errno))
+                        terminationError = "无法\(mode.rawValue) \(process.name)：\(reason)"
+                        return
+                    }
+                    terminationError = nil
                     if popoverState.selectedPID == process.pid {
                         popoverState.selectedPID = nil
                     }
@@ -4362,7 +4379,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 mainWindow = window
                 window.delegate = self
             }
-            window.deminiaturize(nil)
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
