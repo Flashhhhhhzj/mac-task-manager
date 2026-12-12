@@ -25,6 +25,28 @@ if [[ ! "$APP_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
     exit 1
 fi
 UPDATE_PUBLIC_KEY="$(<updates/public-key.txt)"
+BUILD_MODE="${1:-}"
+
+quit_running_app() {
+    # Let the running copy flush history and restore fan control before replacing it.
+    swift - <<'SWIFT'
+import AppKit
+
+let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "local.Mac-TaskManager")
+for app in apps where !app.isTerminated {
+    print("正在退出已有实例 \(app.bundleURL?.path ?? "Mac-TaskManager")…")
+    app.terminate()
+}
+let deadline = Date().addingTimeInterval(15)
+while apps.contains(where: { !$0.isTerminated }) {
+    guard Date() < deadline else {
+        print("已有实例尚未退出，请检查应用中的弹窗后重试。")
+        exit(1)
+    }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+}
+SWIFT
+}
 
 build_app_bundle() {
     local target_arch="${1:-arm64}"
@@ -59,6 +81,9 @@ exec /usr/bin/open "$(cd "$(dirname "$0")" && pwd)/Mac-TaskManager.app" --args "
 LAUNCHER
     chmod 755 "./$APP_NAME"
 
+    if [[ "$BUILD_MODE" == "run" ]]; then
+        quit_running_app
+    fi
     rm -rf "$app_dir"
     mkdir -p \
         "$app_dir/Contents/MacOS" \
@@ -255,7 +280,7 @@ APPLESCRIPT
 
 rm -rf ./MacSystemMonitor ./MacSystemMonitor.app ./MacTaskManager ./MacTaskManager.app
 
-if [ "${1:-}" = "dmg" ]; then
+if [ "$BUILD_MODE" = "dmg" ]; then
     ARCH_TARGET="${2:-all}"
     DIST_DIR="./dist"
     mkdir -p "$DIST_DIR"
@@ -288,8 +313,6 @@ echo "运行: ./$APP_NAME"
 echo "应用: open $APP_NAME.app"
 echo ""
 
-if [ "${1:-}" = "run" ]; then
-    # Reuse the existing application instance. `open -n` launches multiple
-    # copies of the same bundle, which creates competing status-bar items.
+if [ "$BUILD_MODE" = "run" ]; then
     open "./$APP_NAME.app"
 fi
