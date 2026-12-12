@@ -33,24 +33,29 @@ public enum ManagementCommand {
         } else { task.standardInput = FileHandle.nullDevice }
         let pipe = Pipe()
         task.standardOutput = pipe
-        task.standardError = pipe
+        let errors = Pipe()
+        task.standardError = errors
         let finished = DispatchSemaphore(value: 0)
         task.terminationHandler = { _ in finished.signal() }
         try task.run()
         let reader = CommandOutput()
-        let readFinished = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            defer { readFinished.signal() }
-            do {
-                while let chunk = try pipe.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
-                    guard reader.data.count + chunk.count < 8 * 1_024 * 1_024 else {
-                        reader.error = ManagementFailure("系统返回的数据过大。")
-                        if task.isRunning { kill(task.processIdentifier, SIGKILL) }
-                        return
+        let diagnostics = CommandOutput()
+        let readFinished = DispatchGroup()
+        for (stream, output) in [(pipe, reader), (errors, diagnostics)] {
+            readFinished.enter()
+            DispatchQueue.global(qos: .utility).async {
+                defer { readFinished.leave() }
+                do {
+                    while let chunk = try stream.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
+                        guard output.data.count + chunk.count <= 8 * 1_024 * 1_024 else {
+                            output.error = ManagementFailure("系统返回的数据过大。")
+                            if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+                            return
+                        }
+                        output.data.append(chunk)
                     }
-                    reader.data.append(chunk)
-                }
-            } catch { reader.error = error }
+                } catch { output.error = error }
+            }
         }
         guard finished.wait(timeout: .now() + timeout) == .success else {
             task.terminate()
@@ -58,10 +63,11 @@ public enum ManagementCommand {
             throw ManagementFailure("系统命令超时，请重试。")
         }
         guard readFinished.wait(timeout: .now() + 2) == .success else { throw ManagementFailure("无法读取系统命令结果。") }
-        if let error = reader.error { throw error }
+        if let error = reader.error ?? diagnostics.error { throw error }
         let output = String(decoding: reader.data, as: UTF8.self)
         guard task.terminationStatus == 0 else {
-            throw ManagementFailure(String(output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1200)))
+            let reason = diagnostics.data.isEmpty ? output : String(decoding: diagnostics.data, as: UTF8.self)
+            throw ManagementFailure(String(reason.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1200)))
         }
         return output
     }

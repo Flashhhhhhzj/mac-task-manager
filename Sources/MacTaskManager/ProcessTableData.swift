@@ -22,6 +22,15 @@ struct AppProcess: Identifiable {
     let isApp: Bool
     let status: ProcessStatus
     var metadata = ProcessMetadata()
+
+    var canTerminate: Bool {
+        pid > 1 && metadata.identity?.pid == pid && metadata.uid == getuid()
+            && metadata.executablePath?.hasPrefix("/System/") != true
+    }
+
+    func matchesLiveProcess(read: (Int32) -> ProcessIdentity? = ProcessIdentity.read) -> Bool {
+        canTerminate && read(pid) == metadata.identity
+    }
 }
 
 struct ProcessIdentity: Hashable, Codable {
@@ -152,11 +161,12 @@ struct ProcessTableData {
         let isChild = { (process: AppProcess) in
             !process.isApp && process.parentPID > 1 && visiblePIDs.contains(process.parentPID)
         }
-        var childrenByParent = Dictionary(grouping: matchingProcesses.filter(isChild), by: \.parentPID)
-        let resourcesByPID = aggregateResourcesByPID(processes: matchingProcesses, childrenByParent: childrenByParent)
+        // Filtering controls visible rows, never the totals of an application.
+        let allChildren = Dictionary(grouping: processes.filter { !$0.isApp && $0.parentPID > 1 }, by: \.parentPID)
+        let resourcesByPID = aggregateResourcesByPID(processes: processes, childrenByParent: allChildren)
         let normallySorted = normallySortedProcesses(matchingProcesses, resourcesByPID: resourcesByPID, sort: sort, groupByType: groupByType)
         let filteredProcesses = frozenSortedProcesses(normallySorted, frozenProcessOrder: frozenProcessOrder)
-        childrenByParent = Dictionary(grouping: filteredProcesses.filter(isChild), by: \.parentPID)
+        let childrenByParent = Dictionary(grouping: filteredProcesses.filter(isChild), by: \.parentPID)
         // A user-facing app stays in the app section even when launched by a shell or another app.
         let rootProcesses = filteredProcesses.filter { !isChild($0) }
         let appRootProcesses = rootProcesses.filter { $0.isApp }

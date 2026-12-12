@@ -79,6 +79,10 @@ final class ManagementWorkspace: ObservableObject {
     @Published private(set) var isWorking = false
     @Published private(set) var authorized = false
     @Published var message: String?
+    @Published private(set) var operationError: String?
+    @Published private(set) var startupServices: [ServiceIdentifier: ServiceRecord] = [:]
+
+    func dismissOperationError() { operationError = nil }
     @Published var properties: ManagementProperties?
     @Published private(set) var consoleUID: UInt32?
     @Published private(set) var sessionAccounts: Set<String> = []
@@ -207,8 +211,11 @@ final class ManagementWorkspace: ObservableObject {
             }
             let finalWarnings = warnings
             let finalItems = items
+            let finalServices = records
             DispatchQueue.main.async {
                 if let finalItems {
+                    self.startupServices = Dictionary(finalServices.map { ($0.identifier, $0) },
+                                                      uniquingKeysWith: { _, new in new })
                     self.startup = finalItems
                     if finalWarnings.isEmpty { self.lastStartupLoad = Date() }
                 }
@@ -223,6 +230,8 @@ final class ManagementWorkspace: ObservableObject {
             self.services.removeAll { $0.identifier.domain == domain }
             self.services += records
             if page == .startup {
+                self.startupServices = Dictionary(self.services.map { ($0.identifier, $0) },
+                                                  uniquingKeysWith: { _, new in new })
                 let base = StartupCatalog.serviceItems(self.services)
                 let ids = Set(base.map(\.id))
                 self.startup = base + self.startup.filter { !ids.contains($0.id) && $0.service == nil }
@@ -267,13 +276,17 @@ final class ManagementWorkspace: ObservableObject {
     }
     func setStartup(_ item: StartupItem, enabled: Bool) {
         if item.requiresSettings { FanHelperRegistration.openSystemSettings(); return }
-        if let id = item.service, let service = services.first(where: { $0.identifier == id }) {
-            operate(enabled ? .enable : .disable, service: service)
-        } else if let url = item.legacyURL { perform { try StartupCatalog.setLegacy(url, enabled: enabled) } }
+        guard let id = item.service, let service = startupServices[id] else {
+            operationError = "启动项状态已变化，正在重新读取。"
+            refresh(page: .startup, force: true)
+            return
+        }
+        operate(enabled ? .enable : .disable, service: service)
     }
 
     private func perform(_ action: @escaping () throws -> Void) {
         guard !isWorking, !isLoading else { return }
+        operationError = nil
         isWorking = true
         queue.async {
             let result = Result { try action() }
@@ -281,7 +294,7 @@ final class ManagementWorkspace: ObservableObject {
             DispatchQueue.main.async {
                 self.isWorking = false; self.authorized = authorized
                 if case .failure(let error) = result {
-                    self.message = error.localizedDescription.contains("(-128)") ? "已取消管理员授权，监控仍可正常使用。" : error.localizedDescription
+                    self.operationError = error.localizedDescription.contains("(-128)") ? "已取消管理员授权，监控仍可正常使用。" : error.localizedDescription
                 }
                 self.lastStartupLoad = .distantPast
                 if let page = self.activePage { self.refresh(page: page, force: true) }

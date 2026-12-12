@@ -37,6 +37,20 @@ enum ManagementLoadingChecks {
         precondition(workspace.message?.contains("登录项目及应用信息") == true, "A timeout must report the failed stage")
         precondition(workspace.diagnostics["启动应用.loading"] == "false")
         workspace.deactivate(.startup)
+        // Complete a startup read while another page is active. Its cache must
+        // retain the service records used to generate its rows.
+        let quick = script.replacingOccurrences(of: "exec /bin/sleep 30", with: """
+            printf '%s' '{"items":[{"id":"fixture","name":"Fixture","publisher":"Test","source":"test","requiresSettings":false,"service":{"domain":"gui/\(getuid())","label":"org.example.fixture"}}],"warnings":[]}'
+            """)
+        try Data(quick.utf8).write(to: helper)
+        let cached = ManagementWorkspace()
+        cached.activate(.startup)
+        cached.deactivate(.startup)
+        wait(until: { cached.diagnostics["启动应用.loading"] == "false" }, timeout: 5)
+        cached.activate(.startup)
+        guard let id = cached.startup.first?.service else { preconditionFailure("Missing cached row") }
+        precondition(cached.startupServices[id]?.manageable == true)
+        cached.deactivate(.startup)
         print("ManagementLoadingChecks: partial rows, independent pages, timeout and diagnostic state passed")
     }
     private static func wait(until condition: () -> Bool, timeout: TimeInterval) {

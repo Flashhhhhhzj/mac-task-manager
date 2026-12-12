@@ -66,6 +66,9 @@ struct ManagementPage: View {
                     Spacer()
                 }.font(.system(size: TaskManagerStyle.tableHeaderFontSize)).foregroundColor(TaskManagerStyle.muted).padding(.horizontal, 18).padding(.vertical, 6)
             }
+            if let error = workspace.operationError {
+                errorBanner(error, operation: true)
+            }
             if let message = workspace.message { errorBanner(message) }
             ManagementNativeTable(columns: columns, rows: visibleRows, state: tableState,
                                   onDoubleClick: doubleClick, onToggle: toggleUser, menu: contextMenu)
@@ -92,7 +95,7 @@ struct ManagementPage: View {
     private var selectedProcess: AppProcess? { monitor.processes.first { Self.processID($0) == tableState.selectedID } }
     private var canChangeStartup: Bool {
         guard let item = selectedStartup else { return false }
-        return item.requiresSettings || item.legacyURL != nil || workspace.services.first(where: { $0.identifier == item.service })?.manageable == true
+        return item.service.flatMap { workspace.startupServices[$0] }?.manageable == true
     }
     private var selectedUser: ManagedUser? { workspace.users(from: monitor.processes).first { $0.id == tableState.selectedID } }
     private var search: String { state.searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -199,8 +202,12 @@ struct ManagementPage: View {
         ManagementCommandBar(title: page.rawValue, runTask: { state.showRunTaskDialog = true }) {
             if page == .startup {
                 CommandSeparator()
-                ManagementCommandButton(icon: "checkmark", title: "启用", enabled: available && canChangeStartup && selectedStartup?.enabled == false) { if let selectedStartup { workspace.setStartup(selectedStartup, enabled: true) } }
-                ManagementCommandButton(icon: "nosign", title: "禁用", enabled: available && canChangeStartup && selectedStartup?.enabled == true) { if let selectedStartup { workspace.setStartup(selectedStartup, enabled: false) } }
+                if selectedStartup?.requiresSettings == true {
+                    ManagementCommandButton(icon: "gearshape", title: "打开登录项设置", action: FanHelperRegistration.openSystemSettings)
+                } else {
+                    ManagementCommandButton(icon: "checkmark", title: "启用", enabled: available && canChangeStartup && selectedStartup?.enabled == false) { if let selectedStartup { workspace.setStartup(selectedStartup, enabled: true) } }
+                    ManagementCommandButton(icon: "nosign", title: "禁用", enabled: available && canChangeStartup && selectedStartup?.enabled == true) { if let selectedStartup { workspace.setStartup(selectedStartup, enabled: false) } }
+                }
                 ManagementCommandButton(icon: "doc.text", title: "属性", enabled: selectedStartup != nil) { if let selectedStartup { workspace.showProperties(selectedStartup) } }
             } else if page == .users {
                 CommandSeparator()
@@ -276,7 +283,7 @@ struct ManagementPage: View {
     }
     private func contextMenu(_ id: String) -> [ManagementMenuAction] {
         if page == .startup, let item = workspace.startup.first(where: { $0.id == id }) {
-            return [.init(title: item.enabled == true ? "禁用" : "启用", icon: "checkmark", enabled: available && ((item.enabled != nil && item.protectionReason == nil) || item.requiresSettings), action: { workspace.setStartup(item, enabled: item.enabled != true) }),
+            return [.init(title: item.requiresSettings ? "打开登录项设置" : (item.enabled == true ? "禁用" : "启用"), icon: "checkmark", enabled: available && ((item.enabled != nil && item.protectionReason == nil) || item.requiresSettings), action: { workspace.setStartup(item, enabled: item.enabled != true) }),
                     .init(title: "属性", icon: "doc.text", action: { workspace.showProperties(item) }),
                     .init(title: "打开文件位置", icon: "folder", enabled: item.path != nil, action: { reveal(item.path) })]
         }
@@ -313,8 +320,7 @@ struct ManagementPage: View {
         workspace.states[.details]?.selectedID = Self.processID(process)
     }
     private func canTerminate(_ process: AppProcess) -> Bool {
-        process.pid > 1 && process.metadata.identity != nil && process.metadata.uid == getuid()
-            && process.metadata.executablePath?.hasPrefix("/System/") != true
+        process.canTerminate
     }
     private func terminate(_ process: AppProcess) {
         guard canTerminate(process), let identity = process.metadata.identity, ProcessIdentity.read(process.pid) == identity else {
@@ -324,10 +330,8 @@ struct ManagementPage: View {
         alert.informativeText = "PID \(process.pid)\n\(state.terminationMode.confirmationDescription)"
         alert.addButton(withTitle: state.terminationMode.rawValue); alert.addButton(withTitle: "取消")
         if alert.runModal() == .alertFirstButtonReturn {
-            guard ProcessIdentity.read(process.pid) == identity else { workspace.message = "进程身份已变化，操作已取消。"; return }
-            if !monitor.killProcess(pid: process.pid, mode: state.terminationMode) {
-                workspace.message = "无法结束进程：\(String(cString: strerror(errno)))"
-            }
+            do { try monitor.killProcess(process, mode: state.terminationMode) }
+            catch { workspace.message = "无法结束进程：\(error.localizedDescription)" }
         }
     }
     private func logout() {
@@ -347,13 +351,13 @@ struct ManagementPage: View {
         guard let row = rows.first(where: { $0.id == tableState.selectedID }) else { return }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(columns.map { row.cells[$0.id]?.text ?? "" }.joined(separator: "\t"), forType: .string)
     }
-    private func errorBanner(_ message: String, dismissible: Bool = true) -> some View {
+    private func errorBanner(_ message: String, dismissible: Bool = true, operation: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle").foregroundColor(.orange)
             Text(message).font(.system(size: TaskManagerStyle.tableHeaderFontSize)).foregroundColor(TaskManagerStyle.text).textSelection(.enabled)
             Spacer()
             if dismissible {
-                Button { workspace.message = nil } label: { Image(systemName: "xmark").font(.system(size: 11)) }.buttonStyle(.plain).accessibilityLabel("关闭提示")
+                Button { if operation { workspace.dismissOperationError() } else { workspace.message = nil } } label: { Image(systemName: "xmark").font(.system(size: 11)) }.buttonStyle(.plain).accessibilityLabel("关闭提示")
             }
         }.padding(.horizontal, 18).padding(.vertical, 7).background(TaskManagerStyle.headerCell)
     }

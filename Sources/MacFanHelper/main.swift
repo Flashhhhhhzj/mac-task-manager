@@ -44,20 +44,18 @@ private final class FanControlService: NSObject, FanControlXPCProtocol {
     private var controlledFanIndexes: Set<Int>
     private var coolModeFanIndexes = Set<Int>()
     private var lastCoolModeTargets: [Int: Double] = [:]
-    private var lastHeartbeat = Date.distantPast
-    private var recovering: Bool
+    private var recovery: FanRecoveryWatchdog
     private var watchdog: DispatchSourceTimer?
 
     init(recoveryIndexes: [Int]) {
         controlledFanIndexes = Set(recoveryIndexes)
-        recovering = !recoveryIndexes.isEmpty
+        recovery = FanRecoveryWatchdog(recovering: !recoveryIndexes.isEmpty)
         super.init()
         let watchdog = DispatchSource.makeTimerSource(queue: queue)
         watchdog.schedule(deadline: .now() + 1, repeating: 1)
         watchdog.setEventHandler { [weak self] in
-            guard let self, !self.controlledFanIndexes.isEmpty,
-                  self.recovering || Date().timeIntervalSince(self.lastHeartbeat) >= 10 else { return }
-            try? self.restore(self.controlledFanIndexes, using: SMCController())
+            guard let self, self.recovery.needsRecovery(hasControlledFans: !self.controlledFanIndexes.isEmpty) else { return }
+            try? self.restoreAllTracked()
         }
         watchdog.resume()
         self.watchdog = watchdog
@@ -71,7 +69,7 @@ private final class FanControlService: NSObject, FanControlXPCProtocol {
 
     func heartbeat(withReply reply: @escaping (Bool, String?) -> Void) {
         queue.async {
-            if !self.recovering { self.lastHeartbeat = Date() }
+            self.recovery.heartbeat()
             reply(true, nil)
         }
     }
@@ -79,9 +77,7 @@ private final class FanControlService: NSObject, FanControlXPCProtocol {
     func restoreAll(withReply reply: @escaping (Bool, String?) -> Void) {
         queue.async {
             do {
-                if !self.controlledFanIndexes.isEmpty {
-                    try self.restore(self.controlledFanIndexes, using: SMCController())
-                }
+                try self.restoreAllTracked()
                 reply(true, nil)
             } catch { reply(false, error.localizedDescription) }
         }
@@ -130,9 +126,7 @@ private final class FanControlService: NSObject, FanControlXPCProtocol {
 
     func shutdown() {
         queue.sync {
-            if !controlledFanIndexes.isEmpty {
-                try? restore(controlledFanIndexes, using: SMCController())
-            }
+            try? restoreAllTracked()
         }
     }
 
@@ -140,18 +134,27 @@ private final class FanControlService: NSObject, FanControlXPCProtocol {
                          _ operation: @escaping (SMCController) throws -> Void) {
         queue.async {
             do {
-                guard !self.recovering else { throw HelperError.recovering }
+                guard !self.recovery.recovering else { throw HelperError.recovering }
                 try operation(SMCController())
-                self.lastHeartbeat = Date()
+                self.recovery.heartbeat()
                 reply(true, nil)
             } catch {
                 // A failed write may already have switched a fan to manual mode.
-                if !self.controlledFanIndexes.isEmpty {
-                    try? self.restore(self.controlledFanIndexes, using: SMCController())
-                }
+                try? self.restoreAllTracked()
                 reply(false, error.localizedDescription)
             }
         }
+    }
+
+    private func restoreAllTracked() throws {
+        guard !controlledFanIndexes.isEmpty || recovery.recovering else { return }
+        recovery.beginRecovery()
+        if controlledFanIndexes.isEmpty {
+            try saveJournal()
+        } else {
+            try restore(controlledFanIndexes, using: SMCController())
+        }
+        recovery.finishRecovery()
     }
 
     private func track(_ index: Int, using controller: SMCController) throws {
@@ -178,7 +181,6 @@ private final class FanControlService: NSObject, FanControlXPCProtocol {
             } catch { if firstError == nil { firstError = error } }
         }
         try saveJournal()
-        if controlledFanIndexes.isEmpty { recovering = false }
         if let firstError { throw firstError }
     }
 }

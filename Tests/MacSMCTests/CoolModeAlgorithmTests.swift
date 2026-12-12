@@ -30,8 +30,21 @@ enum CoolModeAlgorithmChecks {
             try FanHelperAuthorizationChecks.run()
         }
 
+        run("failed recovery survives heartbeats", failures: &failures) {
+            let start = ContinuousClock.now
+            var watchdog = FanRecoveryWatchdog(recovering: false, now: start)
+            try require(!watchdog.needsRecovery(hasControlledFans: true, now: start + .seconds(9)), "premature expiry")
+            try require(watchdog.needsRecovery(hasControlledFans: true, now: start + .seconds(10)), "expired lease")
+            watchdog.beginRecovery()
+            watchdog.heartbeat(at: start + .seconds(11))
+            try require(watchdog.needsRecovery(hasControlledFans: true, now: start + .seconds(11)), "partial recovery")
+            try require(watchdog.needsRecovery(hasControlledFans: false), "journal still pending")
+            watchdog.finishRecovery()
+            try require(!watchdog.needsRecovery(hasControlledFans: false), "recovery should be complete")
+        }
+
         if failures.isEmpty {
-            print("CoolModeAlgorithmChecks: 8 checks passed")
+            print("CoolModeAlgorithmChecks: 9 checks passed")
         } else {
             failures.forEach { print("FAIL: \($0)") }
             exit(1)
