@@ -2008,7 +2008,9 @@ struct TaskManagerCommandBar: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: TaskManagerStyle.pageToolbarHeight)
-        .background(TaskManagerStyle.surface)
+        .background {
+            TaskManagerStyle.surface.onTapGesture { selection.selected = nil }
+        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(TaskManagerStyle.grid)
@@ -3922,6 +3924,8 @@ struct TaskManagerProcessTable: View {
                 }
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture { state.processSelection.selected = nil }
         .background(TaskManagerStyle.surface)
         .overlay(alignment: .top) {
             Rectangle()
@@ -4113,7 +4117,6 @@ struct ProcessGroupHeader: View {
             Text("\(title) (\(count))")
                 .font(.system(size: 21, weight: .semibold))
                 .foregroundColor(TaskManagerStyle.text)
-                .offset(y: 4)
                 .padding(.leading, 22)
                 .frame(width: nameWidth, height: 48, alignment: .leading)
                 .overlay(alignment: .trailing) {
@@ -4208,7 +4211,6 @@ struct ProcessTableRow: View, Equatable {
                     .foregroundColor(TaskManagerStyle.text)
                     .lineLimit(1)
             }
-            .offset(y: 2)
             .padding(.leading, 22 + CGFloat(level) * 22)
             .frame(width: nameWidth, height: TaskManagerStyle.tableRowHeight, alignment: .leading)
             .background(hovering && !selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
@@ -4338,7 +4340,6 @@ struct ResourceCell: View {
             .font(.system(size: TaskManagerStyle.tableBodyFontSize))
             .foregroundColor(TaskManagerStyle.text)
             .lineLimit(1)
-            .offset(y: 2)
             .frame(width: width - 14, height: TaskManagerStyle.tableRowHeight, alignment: .trailing)
             .padding(.trailing, 14)
             .background(resourceColor)
