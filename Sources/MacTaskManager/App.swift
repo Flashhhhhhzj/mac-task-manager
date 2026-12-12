@@ -2204,7 +2204,7 @@ struct RunningApplicationsPopover: View {
     static let headerHeight: CGFloat = 36
 
     @ObservedObject var monitor: SystemMonitor
-    @StateObject private var popoverState = RunningApplicationsPopoverState()
+    @ObservedObject var popoverState: RunningApplicationsPopoverState
     @State private var terminationError: String?
     @AppStorage(AppTheme.preferenceKey) private var appTheme = AppTheme.system.rawValue
 
@@ -2266,12 +2266,11 @@ struct RunningApplicationsPopover: View {
         }
         .frame(width: Self.width, height: popoverHeight)
         .background(TaskManagerStyle.chrome)
+        .contentShape(Rectangle())
+        .onTapGesture { popoverState.selectedPID = nil }
         .preferredColorScheme(selectedAppTheme.preferredColorScheme)
         .onAppear {
             if AppRuntimePreferences.updateSpeed != "已暂停" { monitor.updateData() }
-            if let selectedPID = popoverState.selectedPID, !appRows.contains(where: { $0.id == selectedPID }) {
-                popoverState.selectedPID = nil
-            }
         }
     }
 
@@ -2349,6 +2348,10 @@ struct RunningApplicationsPopover: View {
                     .foregroundColor(TaskManagerStyle.text)
                     .lineLimit(1)
             }
+            // Leave the unused width between the name and the action available for deselection.
+            .frame(height: rowHeight)
+            .contentShape(Rectangle())
+            .onTapGesture { popoverState.selectedPID = process.pid }
             .padding(.leading, 14)
             .frame(width: nameWidth, height: rowHeight, alignment: .leading)
             .background(rowBackground(selected: selected))
@@ -2373,14 +2376,12 @@ struct RunningApplicationsPopover: View {
                 VerticalRule()
             }
 
-            resourceText(formatMemory(row.resources.memoryUsage), width: memoryWidth, intensity: memoryIntensity(row.resources.memoryUsage))
-                .background(selected ? TaskManagerStyle.selectedSidebar : Color.clear)
-            resourceText(formatCPU(row.resources.cpuUsage), width: cpuWidth, intensity: row.resources.cpuUsage / 12)
-                .background(selected ? TaskManagerStyle.selectedSidebar : Color.clear)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            popoverState.selectedPID = process.pid
+            HStack(spacing: 0) {
+                resourceText(formatMemory(row.resources.memoryUsage), width: memoryWidth, intensity: memoryIntensity(row.resources.memoryUsage))
+                resourceText(formatCPU(row.resources.cpuUsage), width: cpuWidth, intensity: row.resources.cpuUsage / 12)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { popoverState.selectedPID = process.pid }
         }
     }
 
