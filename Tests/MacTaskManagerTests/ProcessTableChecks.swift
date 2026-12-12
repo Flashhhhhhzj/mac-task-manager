@@ -75,6 +75,7 @@ enum ProcessTableChecks {
     private static func checkEveryColumn() {
         let expected: [(ProcessSortColumn, [Int32], [Int32])] = [
             (.name, [20, 10], [40, 30]),
+            (.pid, [20, 10], [40, 30]),
             (.cpu, [10, 20], [40, 30]),
             (.gpu, [20, 10], [30, 40]),
             (.memory, [10, 20], [30, 40]),
@@ -97,6 +98,12 @@ enum ProcessTableChecks {
         name.select(.name)
         let ties = table([process(4, "same"), process(3, "same"), process(2, "worker10"), process(1, "worker2")], sort: name)
         precondition(ties.backgroundRootProcesses.map(\.pid) == [3, 4, 1, 2], "Natural names and PID ties must be stable")
+        var pid = ProcessSort()
+        pid.select(.pid)
+        let tree = [process(9, "Host", app: true), process(12, "Child", parent: 9), process(100, "Child", parent: 9)]
+        precondition(table(tree, sort: pid, expanded: [9]).appProcessRows.map(\.id) == [9, 100, 12])
+        pid.select(.pid)
+        precondition(table(tree, sort: pid, expanded: [9]).appProcessRows.map(\.id) == [9, 12, 100])
     }
 
     private static func checkTreeAndResources() {

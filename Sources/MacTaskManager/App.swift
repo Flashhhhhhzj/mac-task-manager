@@ -1331,6 +1331,7 @@ enum TaskManagerStyle {
     static let tableHeaderHeight: CGFloat = 64
     static let tableIconSize: CGFloat = 18
     static let tableNameWidth: CGFloat = 292
+    static let tablePIDWidth: CGFloat = 80
     static let tableMetricWidth: CGFloat = 91
     static let contentWidth: CGFloat = 1097
     static let contentHeight: CGFloat = 726
@@ -2272,15 +2273,24 @@ struct RunningApplicationsPopover: View {
         .onAppear {
             if AppRuntimePreferences.updateSpeed != "已暂停" { monitor.updateData() }
         }
+        .onChange(of: appRows.contains { $0.id == popoverState.selectedPID }) { exists in
+            if !exists { popoverState.selectedPID = nil }
+        }
     }
 
     private var columnHeader: some View {
         HStack(spacing: 0) {
-            Text("名称")
-                .font(.system(size: 14))
-                .foregroundColor(TaskManagerStyle.muted)
-                .padding(.leading, 12)
-                .frame(width: nameWidth, height: Self.headerHeight, alignment: .leading)
+            HStack(spacing: 12) {
+                Text("名称")
+                if let pid = popoverState.selectedPID {
+                    Text("PID " + String(pid))
+                        .monospacedDigit()
+                }
+            }
+            .font(.system(size: 14))
+            .foregroundColor(TaskManagerStyle.muted)
+            .padding(.leading, 12)
+            .frame(width: nameWidth, height: Self.headerHeight, alignment: .leading)
             Button {
                 AppDelegate.shared?.showMainWindow()
             } label: {
@@ -2348,10 +2358,6 @@ struct RunningApplicationsPopover: View {
                     .foregroundColor(TaskManagerStyle.text)
                     .lineLimit(1)
             }
-            // Leave the unused width between the name and the action available for deselection.
-            .frame(height: rowHeight)
-            .contentShape(Rectangle())
-            .onTapGesture { popoverState.selectedPID = process.pid }
             .padding(.leading, 14)
             .frame(width: nameWidth, height: rowHeight, alignment: .leading)
             .background(rowBackground(selected: selected))
@@ -2376,13 +2382,12 @@ struct RunningApplicationsPopover: View {
                 VerticalRule()
             }
 
-            HStack(spacing: 0) {
-                resourceText(formatMemory(row.resources.memoryUsage), width: memoryWidth, intensity: memoryIntensity(row.resources.memoryUsage))
-                resourceText(formatCPU(row.resources.cpuUsage), width: cpuWidth, intensity: row.resources.cpuUsage / 12)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { popoverState.selectedPID = process.pid }
+            resourceText(formatMemory(row.resources.memoryUsage), width: memoryWidth, intensity: memoryIntensity(row.resources.memoryUsage))
+            resourceText(formatCPU(row.resources.cpuUsage), width: cpuWidth, intensity: row.resources.cpuUsage / 12)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { popoverState.selectedPID = selected ? nil : process.pid }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func sortHeader(_ column: ProcessSortColumn, width: CGFloat) -> some View {
@@ -3855,8 +3860,8 @@ struct TaskManagerProcessTable: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var state: ContentViewState
 
-    let nameWidth: CGFloat = TaskManagerStyle.tableNameWidth
-    let actionWidth: CGFloat = 150
+    var nameWidth: CGFloat { state.sidebarExpanded ? 252 : TaskManagerStyle.tableNameWidth }
+    var actionWidth: CGFloat { state.sidebarExpanded ? 110 : 150 }
     let metricWidth: CGFloat = TaskManagerStyle.tableMetricWidth
 
     var memoryPercent: Double {
@@ -3911,7 +3916,7 @@ struct TaskManagerProcessTable: View {
                     }
                 }
                 .padding(.bottom, 20)
-                .frame(width: nameWidth + actionWidth + metricWidth * 5, alignment: .leading)
+                .frame(width: nameWidth + TaskManagerStyle.tablePIDWidth + actionWidth + metricWidth * 5, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -4020,6 +4025,7 @@ struct TableHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             column(.name, width: nameWidth)
+            column(.pid, width: TaskManagerStyle.tablePIDWidth)
 
             Text("操作")
                 .font(.system(size: TaskManagerStyle.tableHeaderFontSize))
@@ -4125,6 +4131,10 @@ struct ProcessGroupHeader: View {
                 }
 
             TaskManagerStyle.surface
+                .frame(width: TaskManagerStyle.tablePIDWidth, height: 48)
+                .overlay(alignment: .trailing) { VerticalRule() }
+
+            TaskManagerStyle.surface
                 .frame(width: actionWidth, height: 48)
                 .overlay(alignment: .trailing) {
                     VerticalRule()
@@ -4218,6 +4228,13 @@ struct ProcessTableRow: View, Equatable {
             .overlay(alignment: .trailing) {
                 VerticalRule()
             }
+
+            Text(String(process.pid))
+                .font(.system(size: TaskManagerStyle.tableBodyFontSize).monospacedDigit())
+                .foregroundColor(TaskManagerStyle.text)
+                .frame(width: TaskManagerStyle.tablePIDWidth, height: TaskManagerStyle.tableRowHeight)
+                .background(hovering && !selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
+                .overlay(alignment: .trailing) { VerticalRule() }
 
             KillProcessButton(title: terminationMode.rawValue, action: onKillProcess)
                 .frame(width: actionWidth, height: TaskManagerStyle.tableRowHeight)
