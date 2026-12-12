@@ -168,6 +168,9 @@ cd Mac-TaskManager
 
 # 启动已构建应用
 open Mac-TaskManager.app
+
+# 编译并运行本地版本。编译成功后会先正常退出正在运行的 Mac-TaskManager
+bash build.sh run
 ```
 
 运行清凉模式算法与授权边界自检：
