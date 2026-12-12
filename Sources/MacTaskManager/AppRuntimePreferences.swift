@@ -6,6 +6,7 @@ enum AppRuntimePreferences {
     static let launchAtLoginKey = "LaunchAtLoginEnabled"
     static let hideMainWindowAtLoginKey = "HideMainWindowAtLoginEnabled"
     static let keepRunningAfterWindowCloseKey = "KeepRunningAfterWindowCloseEnabled"
+    static let compactMenuBarListKey = "CompactMenuBarListEnabled"
     static let hideDockIconKey = "HideDockIconEnabled"
 
     static var hidesDockIcon: Bool {

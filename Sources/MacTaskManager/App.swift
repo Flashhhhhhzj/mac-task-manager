@@ -1426,6 +1426,17 @@ enum AppArtwork {
             return image
         }
 
+        #if DEBUG
+        // SwiftPM runs the unbundled executable with a variable working directory.
+        let projectIcon = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // MacTaskManager
+            .deletingLastPathComponent() // Sources
+            .deletingLastPathComponent()
+            .appendingPathComponent("assets")
+            .appendingPathComponent("\(name).\(fileExtension)")
+        if let image = NSImage(contentsOf: projectIcon) { return image }
+        #endif
+
         let fallbackURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("assets")
             .appendingPathComponent("\(name).\(fileExtension)")
@@ -2167,6 +2178,7 @@ private final class OverlayAutoHidingScrollerView: NSView {
 }
 
 struct PopoverKillButton: View {
+    let compact: Bool
     let processName: String
     let mode: ProcessTerminationMode
     let action: () -> Void
@@ -2175,7 +2187,7 @@ struct PopoverKillButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "nosign")
-                .font(.system(size: 18, weight: .medium))
+                .font(.system(size: compact ? 14 : 18, weight: .medium))
                 .foregroundColor(TaskManagerStyle.text)
                 .frame(width: 28, height: 28)
                 .background {
@@ -2193,18 +2205,24 @@ struct PopoverKillButton: View {
 }
 
 struct RunningApplicationsPopover: View {
+    static let headerHeight: CGFloat = 36
+
     @ObservedObject var monitor: SystemMonitor
     @StateObject private var popoverState = RunningApplicationsPopoverState()
     @State private var terminationError: String?
     @AppStorage(AppTheme.preferenceKey) private var appTheme = AppTheme.system.rawValue
 
-    private let popoverWidth: CGFloat = 338
+    static let width: CGFloat = 426
+    @State private var sort = ProcessSort()
     var popoverHeight: CGFloat = 480
     private let actionWidth: CGFloat = 42
     private let memoryWidth: CGFloat = 100
-    private let rowHeight: CGFloat = 42
+    private let cpuWidth: CGFloat = 88
+    @AppStorage(AppRuntimePreferences.compactMenuBarListKey) private var compactMenuBarList = false
+
+    private var rowHeight: CGFloat { compactMenuBarList ? 32 : 42 }
     private var nameWidth: CGFloat {
-        popoverWidth - actionWidth - memoryWidth
+        Self.width - actionWidth - memoryWidth - cpuWidth
     }
 
     private var selectedAppTheme: AppTheme {
@@ -2216,7 +2234,8 @@ struct RunningApplicationsPopover: View {
             processes: monitor.processes,
             searchText: "",
             frozenProcessOrder: nil,
-            expandedProcessIDs: []
+            expandedProcessIDs: [],
+            sort: sort
         ).appProcessRows
 
         return VStack(spacing: 0) {
@@ -2234,7 +2253,7 @@ struct RunningApplicationsPopover: View {
                 }
                 .padding(.bottom, 10)
                 .background(OverlayAutoHidingScroller())
-                .frame(width: popoverWidth, alignment: .leading)
+                .frame(width: Self.width, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(TaskManagerStyle.surface)
@@ -2249,7 +2268,7 @@ struct RunningApplicationsPopover: View {
                 .background(TaskManagerStyle.headerCell)
             }
         }
-        .frame(width: popoverWidth, height: popoverHeight)
+        .frame(width: Self.width, height: popoverHeight)
         .background(TaskManagerStyle.chrome)
         .preferredColorScheme(selectedAppTheme.preferredColorScheme)
         .onAppear {
@@ -2262,7 +2281,11 @@ struct RunningApplicationsPopover: View {
 
     private var columnHeader: some View {
         HStack(spacing: 0) {
-            headerCell("名称", width: nameWidth, alignment: .leading, showsTrailingRule: false)
+            Text("名称")
+                .font(.system(size: 14))
+                .foregroundColor(TaskManagerStyle.muted)
+                .padding(.leading, 12)
+                .frame(width: nameWidth, height: Self.headerHeight, alignment: .leading)
             Button {
                 AppDelegate.shared?.showMainWindow()
             } label: {
@@ -2274,13 +2297,15 @@ struct RunningApplicationsPopover: View {
             .buttonStyle(.plain)
             .accessibilityLabel("打开任务管理器")
             .help("打开任务管理器主页面")
-            .frame(width: actionWidth, height: 36)
+            .frame(width: actionWidth, height: Self.headerHeight)
             .overlay(alignment: .trailing) {
                 VerticalRule()
             }
-            headerCell("内存", width: memoryWidth, alignment: .center)
+            sortHeader(.memory, width: memoryWidth)
+                .overlay(alignment: .trailing) { VerticalRule() }
+            sortHeader(.cpu, width: cpuWidth)
         }
-        .frame(width: popoverWidth, alignment: .leading)
+        .frame(width: Self.width, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(TaskManagerStyle.headerCell)
         .overlay(alignment: .bottom) {
@@ -2334,7 +2359,7 @@ struct RunningApplicationsPopover: View {
 
             HStack {
                 let mode = ProcessTerminationMode.current
-                PopoverKillButton(processName: process.name, mode: mode) {
+                PopoverKillButton(compact: compactMenuBarList, processName: process.name, mode: mode) {
                     guard monitor.killProcess(pid: process.pid, mode: mode) else {
                         let reason = String(cString: strerror(errno))
                         terminationError = "无法\(mode.rawValue) \(process.name)：\(reason)"
@@ -2354,6 +2379,8 @@ struct RunningApplicationsPopover: View {
 
             resourceText(formatMemory(row.resources.memoryUsage), width: memoryWidth, intensity: memoryIntensity(row.resources.memoryUsage))
                 .background(selected ? TaskManagerStyle.selectedSidebar : Color.clear)
+            resourceText(formatCPU(row.resources.cpuUsage), width: cpuWidth, intensity: row.resources.cpuUsage / 12)
+                .background(selected ? TaskManagerStyle.selectedSidebar : Color.clear)
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -2361,17 +2388,26 @@ struct RunningApplicationsPopover: View {
         }
     }
 
-    private func headerCell(_ title: String, width: CGFloat, alignment: Alignment, showsTrailingRule: Bool = true) -> some View {
-        Text(title)
-            .font(.system(size: 14))
-            .foregroundColor(TaskManagerStyle.muted)
-            .frame(width: width - 24, height: 36, alignment: alignment)
-            .padding(.horizontal, 12)
-            .overlay(alignment: .trailing) {
-                if showsTrailingRule {
-                    VerticalRule()
+    private func sortHeader(_ column: ProcessSortColumn, width: CGFloat) -> some View {
+        Button {
+            sort.select(column)
+        } label: {
+            HStack(spacing: 5) {
+                Text(column.rawValue)
+                    .font(.system(size: 14))
+                if sort.column == column {
+                    Image(systemName: sort.arrowSymbol)
+                        .font(.system(size: 10, weight: .medium))
+                        .accessibilityHidden(true)
                 }
             }
+            .foregroundColor(TaskManagerStyle.muted)
+            .frame(width: width, height: Self.headerHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(sort.column == column ? sort.directionLabel : "未排序")
+        .help("按\(column.rawValue)占用排序")
     }
 
     private func resourceText(_ text: String, width: CGFloat, intensity: Double) -> some View {
@@ -3179,6 +3215,10 @@ private func formatPercent(_ value: Double) -> String {
     value < 0.05 ? "0%" : String(format: "%.0f%%", value)
 }
 
+private func formatCPU(_ value: Double) -> String {
+    value < 0.05 ? "0%" : String(format: "%.1f%%", value)
+}
+
 private func formatMemory(_ bytes: UInt64) -> String {
     let gb = Double(bytes) / 1_073_741_824
     if gb >= 1 {
@@ -3241,6 +3281,7 @@ struct SettingsPage: View {
     @ObservedObject var state: ContentViewState
     @ObservedObject var fanControl: FanControlModel
     @ObservedObject var monitoringLogs: MonitoringLogRecorder
+    @AppStorage(AppRuntimePreferences.compactMenuBarListKey) private var compactMenuBarList = false
     @StateObject private var dropdownCoordinator = SettingsDropdownCoordinator()
 
     var body: some View {
@@ -3265,8 +3306,26 @@ struct SettingsPage: View {
                         dropdownCoordinator: dropdownCoordinator
                     )
                 }
-                .padding(.bottom, 30)
+                .padding(.bottom, 12)
                 .zIndex(dropdownCoordinator.expandedIdentifier == "app-theme" ? 10 : 0)
+
+                SettingsOptionRow(
+                    icon: "list.bullet",
+                    title: "菜单栏列表紧凑模式",
+                    subtitle: "减小菜单栏弹窗的行高，一屏显示更多应用"
+                ) {
+                    SettingsDropdown(
+                        selection: Binding(
+                            get: { compactMenuBarList ? "开启" : "关闭" },
+                            set: { compactMenuBarList = $0 == "开启" }
+                        ),
+                        options: ["开启", "关闭"],
+                        identifier: "compact-menu-bar-list",
+                        dropdownCoordinator: dropdownCoordinator
+                    )
+                }
+                .padding(.bottom, 30)
+                .zIndex(dropdownCoordinator.expandedIdentifier == "compact-menu-bar-list" ? 10 : 0)
 
                 SettingsSectionTitle("常规")
                 SettingsOptionRow(
@@ -4189,10 +4248,6 @@ struct ProcessTableRow: View, Equatable {
         return process.name.isEmpty ? "进程 \(process.pid)" : process.name
     }
 
-    func formatCPU(_ value: Double) -> String {
-        value < 0.05 ? "0%" : String(format: "%.1f%%", value)
-    }
-
     func formatGPU(_ value: Double) -> String {
         value < 0.05 ? "0%" : String(format: "%.1f%%", value)
     }
@@ -4312,6 +4367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let monitor: SystemMonitor
     let fanControl: FanControlModel
     private var menuBarStatusController: MenuBarStatusController?
+    private var buttonObservations: [NSKeyValueObservation] = []
     weak var mainWindow: NSWindow?
 
     override init() {
@@ -4369,21 +4425,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
+    @MainActor
     func showMainWindow() {
-        DispatchQueue.main.async {
-            self.menuBarStatusController?.closeDrawer()
-        }
-        let targetWindow = mainWindow ?? NSApp.windows.first(where: { !($0 is NSPanel) })
+        // Release the nonactivating panel's keyboard focus before activating the app.
+        menuBarStatusController?.dismissDrawer()
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        let targetWindow = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) })
         if let window = targetWindow {
             if mainWindow == nil {
                 mainWindow = window
                 window.delegate = self
             }
+            hideStandardButtons(in: window)
             if window.isMiniaturized {
                 window.deminiaturize(nil)
             }
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            if !NSApp.isActive { window.orderFrontRegardless() }
         }
     }
 
@@ -4411,9 +4470,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         monitor.appHistory.shutdown()
     }
 
+    // AppKit can restore the title bar controls when a window returns to the foreground.
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        hideStandardButtons(in: window)
+    }
+
+    private func hideStandardButtons(in window: NSWindow) {
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        let buttons = types.compactMap { window.standardWindowButton($0) }
+        buttonObservations = buttons.map { button in
+            button.observe(\.isHidden, options: [.initial, .new]) { button, _ in
+                if !button.isHidden { button.isHidden = true }
+            }
+        }
+    }
+
     private func configureWindows() {
         for window in NSApp.windows {
-            guard !(window is NSPanel) else { continue }
+            guard window.canBecomeMain, !(window is NSPanel) else { continue }
             self.mainWindow = window
             window.delegate = self
             window.titleVisibility = .hidden
@@ -4435,9 +4510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.contentViewController?.view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
             window.contentViewController?.view.layer?.cornerRadius = 0
             window.contentViewController?.view.layer?.masksToBounds = false
-            window.standardWindowButton(.closeButton)?.isHidden = true
-            window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-            window.standardWindowButton(.zoomButton)?.isHidden = true
+            hideStandardButtons(in: window)
             window.minSize = NSSize(
                 width: TaskManagerStyle.minContentWidth + TaskManagerStyle.shadowMargin * 2,
                 height: TaskManagerStyle.minContentHeight + TaskManagerStyle.shadowMargin * 2

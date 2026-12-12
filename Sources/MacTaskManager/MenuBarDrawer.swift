@@ -3,7 +3,7 @@ import SwiftUI
 import QuartzCore
 
 private enum MenuBarDrawerLayout {
-    static let width: CGFloat = 338
+    static let width = RunningApplicationsPopover.width
     static let height: CGFloat = 480
     static let arrowHeight: CGFloat = 10
     static let sidePadding: CGFloat = 24
@@ -133,17 +133,17 @@ final class MenuBarStatusController: NSObject {
         statusItem.isVisible = true
     }
 
-    func closeDrawer() {
-        guard panel.isVisible else { return }
-        slideDrawer(opening: false)
-    }
-
-    func invalidate() {
+    func dismissDrawer() {
         animationID = nil
+        statusItem.button?.state = .off
         isOpen = false
         panel.orderOut(nil)
         slidingView.layer?.removeAnimation(forKey: "drawerSlide")
         stopMonitoringOutsideClicks()
+    }
+
+    func invalidate() {
+        dismissDrawer()
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 
@@ -245,8 +245,14 @@ final class MenuBarStatusController: NSObject {
                 let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
                 self.closeDrawerIfClickedOutside(at: point)
             }
-            // A moving row must not receive a click meant for its presentation position.
-            return event.window === self.panel && self.animationID != nil ? nil : event
+            guard event.window === self.panel, self.animationID != nil else { return event }
+            // Allow clicks where the moving header overlaps its final position.
+            // Keep process actions blocked until the rows stop moving.
+            guard self.isOpen, event.type == .leftMouseDown || event.type == .leftMouseUp,
+                  let layer = self.slidingView.layer?.presentation() else { return nil }
+            let depth = self.panel.frame.height - event.locationInWindow.y - MenuBarDrawerLayout.arrowHeight
+            return depth >= 0 && depth + abs(layer.transform.m42) < RunningApplicationsPopover.headerHeight
+                ? event : nil
         }) {
             outsideClickMonitors.append(local)
         }

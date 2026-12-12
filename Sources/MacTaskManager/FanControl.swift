@@ -1120,7 +1120,12 @@ private struct FanControlCard: View {
     let onApply: (Double) -> Void
     let onAutomatic: () -> Void
 
-    @StateObject private var state: FanControlCardState
+    // Seed each slider once. Live automatic targets must not overwrite a manual selection.
+    @State private var requestedRPM: Double
+
+    private var rpmRange: ClosedRange<Double> {
+        fan.minimumRPM...max(fan.minimumRPM, fan.maximumRPM)
+    }
 
     init(
         fan: FanReading,
@@ -1141,11 +1146,7 @@ private struct FanControlCard: View {
         self.onApply = onApply
         self.onAutomatic = onAutomatic
         let initial = fan.targetRPM >= fan.minimumRPM ? fan.targetRPM : max(fan.actualRPM, fan.minimumRPM)
-        _state = StateObject(
-            wrappedValue: FanControlCardState(
-                requestedRPM: min(max(initial, fan.minimumRPM), fan.maximumRPM)
-            )
-        )
+        _requestedRPM = State(initialValue: max(fan.minimumRPM, min(initial, fan.maximumRPM)))
     }
 
     var body: some View {
@@ -1193,15 +1194,15 @@ private struct FanControlCard: View {
                 HStack {
                     Text("设置转速")
                     Spacer()
-                    Text("\(Int(state.requestedRPM.rounded())) RPM")
+                    Text("\(Int(requestedRPM.rounded())) RPM")
                         .fontWeight(.semibold)
                 }
                 .font(.system(size: 12))
                 .foregroundColor(TaskManagerStyle.text)
 
                 Slider(
-                    value: $state.requestedRPM,
-                    in: fan.minimumRPM...max(fan.minimumRPM, fan.maximumRPM),
+                    value: $requestedRPM,
+                    in: rpmRange,
                     step: 50
                 )
                 .tint(Color(red: 0.0, green: 0.40, blue: 0.75))
@@ -1224,7 +1225,7 @@ private struct FanControlCard: View {
                 .disabled(isBusy || !isControlEnabled || !fan.isManual || coolModeState.isEnabled)
 
                 Button("应用此转速") {
-                    onApply(state.requestedRPM)
+                    onApply(requestedRPM)
                 }
                 .buttonStyle(FanPrimaryButtonStyle())
                 .disabled(isBusy || !isControlEnabled || coolModeState.isEnabled)
@@ -1245,9 +1246,8 @@ private struct FanControlCard: View {
                 )
             }
         }
-        .onChange(of: fan.targetRPM) { value in
-            guard value >= fan.minimumRPM, value <= fan.maximumRPM else { return }
-            state.requestedRPM = value
+        .onChange(of: rpmRange) { range in
+            requestedRPM = min(max(requestedRPM, range.lowerBound), range.upperBound)
         }
     }
 }
@@ -1340,14 +1340,6 @@ private struct FanHelperSetupBanner: View {
         case .unavailable(let message):
             return message
         }
-    }
-}
-
-private final class FanControlCardState: ObservableObject {
-    @Published var requestedRPM: Double
-
-    init(requestedRPM: Double) {
-        self.requestedRPM = requestedRPM
     }
 }
 
