@@ -3,6 +3,7 @@ import AppKit
 @main
 enum LoginLaunchChecks {
     static func main() {
+        precondition(["高", "常规", "低", "已暂停"].map(AppRuntimePreferences.interval) == [1, 2, 4, nil])
         let defaults = UserDefaults.standard
         let key = AppRuntimePreferences.hideMainWindowAtLoginKey
         let original = defaults.object(forKey: key)

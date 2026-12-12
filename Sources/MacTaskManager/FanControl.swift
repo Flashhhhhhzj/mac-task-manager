@@ -104,6 +104,8 @@ final class FanControlModel: ObservableObject {
     private var refreshTimer: Timer?
     private var heartbeatTimer: Timer?
     private var heartbeatInProgress = false
+    private var shuttingDown = false
+    @Published private(set) var recoveryPending = false
     private var refreshInProgress = false
     private var waitingForHelperAuthorization = false
     private var noticeDismissWorkItem: DispatchWorkItem?
@@ -117,7 +119,11 @@ final class FanControlModel: ObservableObject {
         self.monitoringLogs = monitoringLogs
         self.coolModePolicy = CoolModePreferences.currentPolicy
         heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self, !self.heartbeatInProgress else { return }
+            guard let self, !self.shuttingDown, !self.heartbeatInProgress else { return }
+            if self.recoveryPending {
+                if !self.coolModeRequestInProgress { self.disableCoolMode(showNotice: false) }
+                return
+            }
             self.heartbeatInProgress = true
             self.queue.async {
                 var state = FanHelperRegistration.authorizationState(checkConnection: false)
@@ -155,7 +161,7 @@ final class FanControlModel: ObservableObject {
     }
 
     func refresh(showLoading: Bool = true) {
-        guard !refreshInProgress, busyFanIndex == nil else { return }
+        guard !shuttingDown, !refreshInProgress, busyFanIndex == nil else { return }
         refreshInProgress = true
         if showLoading, fans.isEmpty {
             isLoading = true
@@ -204,7 +210,7 @@ final class FanControlModel: ObservableObject {
                     self.isLoading = false
                     self.refreshInProgress = false
                     self.availabilityMessage = self.friendlyMessage(for: error)
-                    if self.coolModeState.isEnabled || self.hasAppliedCoolModeTargets {
+                    if self.coolModeState.isButtonActive && !self.recoveryPending {
                         self.failCoolMode("无法读取风扇或温度信息，清凉模式已停止：\(self.friendlyMessage(for: error))")
                     }
                 }
@@ -213,6 +219,7 @@ final class FanControlModel: ObservableObject {
     }
 
     private func updateRefreshTimer() {
+        guard !shuttingDown else { return }
         let shouldRefresh =
             isFanPageVisible
             || coolModeState.keepsControlLoopAlive
@@ -228,7 +235,7 @@ final class FanControlModel: ObservableObject {
     }
 
     func apply(rpm: Double, to fan: FanReading) {
-        guard busyFanIndex == nil, !coolModeRequestInProgress else { return }
+        guard !shuttingDown, !recoveryPending, busyFanIndex == nil, !coolModeRequestInProgress else { return }
         guard helperAuthorizationState.isEnabled else {
             errorMessage = "请先完成一次性授权，再调整风扇转速。"
             return
@@ -276,7 +283,7 @@ final class FanControlModel: ObservableObject {
     }
 
     func restoreAutomatic(_ fan: FanReading) {
-        guard busyFanIndex == nil, !coolModeRequestInProgress else { return }
+        guard !shuttingDown, !recoveryPending, busyFanIndex == nil, !coolModeRequestInProgress else { return }
         guard helperAuthorizationState.isEnabled else {
             errorMessage = "请先完成一次性授权，再恢复自动控制。"
             return
@@ -339,9 +346,9 @@ final class FanControlModel: ObservableObject {
                     }
                 }
             } catch {
+                let state = PrivilegedFanControl.authorizationState()
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    let state = PrivilegedFanControl.authorizationState()
                     self.helperAuthorizationState = state
                     self.isRegisteringHelper = false
                     if state == .requiresApproval {
@@ -405,6 +412,7 @@ final class FanControlModel: ObservableObject {
     }
 
     func toggleCoolMode() {
+        guard !shuttingDown, !coolModeRequestInProgress else { return }
         if coolModeState.isEnabled || hasAppliedCoolModeTargets {
             disableCoolMode(showNotice: true)
         } else {
@@ -412,30 +420,27 @@ final class FanControlModel: ObservableObject {
         }
     }
 
-    func shutdown() {
+    func shutdown(completion: @escaping () -> Void) {
+        shuttingDown = true
         recordCoolModeDecision(event: "shutdown")
-        try? PrivilegedFanControl.restoreAll()
         heartbeatTimer?.invalidate()
-        hasAppliedCoolModeTargets = false
-        coolModeState = .off
-        coolModeTargets = [:]
-        coolModeAssessment = nil
+        refreshTimer?.invalidate()
+        // Drain pending writes before handing control back. Never wait on the UI thread.
+        queue.async {
+            do {
+                if FanHelperRegistration.authorizationState(checkConnection: false).isEnabled {
+                    try PrivilegedFanControl.restoreAll()
+                }
+            } catch {
+                NSLog("恢复风扇控制失败，助手将重试：%@", error.localizedDescription)
+            }
+            DispatchQueue.main.async { completion() }
+        }
     }
 
     private func enableCoolMode() {
         guard !coolModeRequestInProgress else { return }
-
-        let helperState = PrivilegedFanControl.authorizationState()
-        helperAuthorizationState = helperState
-        guard helperState.isEnabled else {
-            errorMessage = "请先完成一次性授权，再启用清凉模式。"
-            recordCoolModeDecision(
-                event: "startRejected",
-                message: "风扇控制服务尚未完成授权"
-            )
-            return
-        }
-
+        // refresh() checks the helper on the worker queue before the first write.
         coolModeAlgorithm.reset()
         coolModeAssessment = nil
         coolModeTargets = [:]
@@ -446,7 +451,9 @@ final class FanControlModel: ObservableObject {
     }
 
     private func disableCoolMode(showNotice shouldAnnounce: Bool) {
-        guard coolModeState != .off || hasAppliedCoolModeTargets else { return }
+        guard !shuttingDown, coolModeState != .off || hasAppliedCoolModeTargets else { return }
+        let retry = recoveryPending
+        recoveryPending = true
         coolModeState = .stopping
         coolModeRequestInProgress = true
         recordCoolModeDecision(event: "stopRequested")
@@ -462,7 +469,9 @@ final class FanControlModel: ObservableObject {
             } catch {
                 DispatchQueue.main.async {
                     self.coolModeState = .failed(self.friendlyMessage(for: error))
-                    self.errorMessage = "清凉模式未能立即恢复自动散热：\(self.friendlyMessage(for: error))"
+                    if !retry {
+                        self.errorMessage = "恢复自动散热尚未确认，正在重试：\(self.friendlyMessage(for: error))"
+                    }
                     self.recordCoolModeDecision(
                         event: "stopFailed",
                         message: self.friendlyMessage(for: error)
@@ -475,6 +484,7 @@ final class FanControlModel: ObservableObject {
     }
 
     private func completeCoolModeStop(showNotice shouldAnnounce: Bool) {
+        recoveryPending = false
         hasAppliedCoolModeTargets = false
         coolModeRequestInProgress = false
         coolModeState = .off
@@ -489,7 +499,7 @@ final class FanControlModel: ObservableObject {
     }
 
     private func evaluateCoolModeIfNeeded() {
-        guard coolModeState == .starting || coolModeState == .active,
+        guard !shuttingDown, coolModeState == .starting || coolModeState == .active,
               !coolModeRequestInProgress else {
             return
         }
@@ -537,6 +547,7 @@ final class FanControlModel: ObservableObject {
             do {
                 try PrivilegedFanControl.updateCoolModeTargets(targets)
                 DispatchQueue.main.async {
+                    guard !self.recoveryPending, !self.shuttingDown else { return }
                     self.coolModeRequestInProgress = false
                     self.hasAppliedCoolModeTargets = true
                     guard self.coolModeState == .starting || self.coolModeState == .active else {
@@ -554,6 +565,7 @@ final class FanControlModel: ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    guard !self.recoveryPending, !self.shuttingDown else { return }
                     self.coolModeRequestInProgress = false
                     self.recordCoolModeDecision(
                         event: "decisionFailed",
@@ -562,6 +574,8 @@ final class FanControlModel: ObservableObject {
                         targets: targets,
                         message: self.friendlyMessage(for: error)
                     )
+                    // A timed-out request may already have reached the helper.
+                    self.hasAppliedCoolModeTargets = true
                     self.failCoolMode("清凉模式未能更新风扇：\(self.friendlyMessage(for: error))")
                 }
             }
@@ -569,23 +583,14 @@ final class FanControlModel: ObservableObject {
     }
 
     private func failCoolMode(_ message: String) {
-        let shouldStop = hasAppliedCoolModeTargets
+        guard !shuttingDown, !recoveryPending else { return }
+        let needsRestore = hasAppliedCoolModeTargets || coolModeRequestInProgress
         coolModeState = .failed(message)
         coolModeRequestInProgress = false
         errorMessage = message
         recordCoolModeDecision(event: "failed", message: message)
         updateRefreshTimer()
-
-        if shouldStop {
-            queue.async { [weak self] in
-                try? PrivilegedFanControl.stopCoolMode()
-                DispatchQueue.main.async {
-                    self?.hasAppliedCoolModeTargets = false
-                    self?.coolModeTargets = [:]
-                    self?.coolModeAssessment = nil
-                }
-            }
-        }
+        if needsRestore { disableCoolMode(showNotice: false) }
     }
 
     private func coolModeInput() -> CoolModeInput {
@@ -901,6 +906,9 @@ struct FanControlPage: View {
 
             Spacer()
 
+            if model.recoveryPending {
+                Text("正在确认自动散热恢复…").font(.caption)
+            }
             Button {
                 model.toggleCoolMode()
             } label: {
@@ -930,7 +938,7 @@ struct FanControlPage: View {
             .disabled(
                 model.busyFanIndex != nil
                     || model.isRegisteringHelper
-                    || model.coolModeState.isTransitioning
+                    || model.recoveryPending || model.coolModeState.isTransitioning
             )
 
             Button {
@@ -978,7 +986,7 @@ struct FanControlPage: View {
                         FanControlCard(
                             fan: fan,
                             isBusy: model.busyFanIndex != nil,
-                            isControlEnabled: model.helperAuthorizationState.isEnabled,
+                            isControlEnabled: model.helperAuthorizationState.isEnabled && !model.recoveryPending,
                             coolModeState: model.coolModeState,
                             coolModeAssessment: model.coolModeAssessment,
                             coolModeTargetRPM: model.coolModeTargets[fan.index],

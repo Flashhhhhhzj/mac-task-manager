@@ -8,6 +8,9 @@ enum CatalogReadChecks {
             FileHandle.standardError.write(Data("CatalogReadChecks exceeded its total time limit\n".utf8))
             exit(1)
         }
+        stage("separate output and diagnostics")
+        let clean = try ManagementCommand.run("/bin/sh", ["-c", "head -c 1048576 /dev/zero >&2; echo clean"])
+        precondition(clean == "clean\n")
         stage("large input")
         let payload = Data(repeating: 65, count: 256 * 1_024)
         let echoed = try ManagementCommand.run("/bin/cat", [], input: payload)

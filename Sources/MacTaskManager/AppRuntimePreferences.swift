@@ -3,6 +3,23 @@ import AppKit
 import ServiceManagement
 
 enum AppRuntimePreferences {
+    static let updateSpeedKey = "MonitorUpdateSpeed"
+    static var updateSpeed: String { UserDefaults.standard.string(forKey: updateSpeedKey) ?? "常规" }
+
+    static func interval(for speed: String) -> TimeInterval? {
+        switch speed {
+        case "高": return 1
+        case "低": return 4
+        case "已暂停": return nil
+        default: return 2
+        }
+    }
+
+    static let alwaysOnTopKey = "AlwaysOnTop"
+    static let minimizeOnUseKey = "MinimizeOnUse"
+    static let hideWhenMinimizedKey = "HideWhenMinimized"
+    static var alwaysOnTop: Bool { UserDefaults.standard.bool(forKey: alwaysOnTopKey) }
+    static var hideWhenMinimized: Bool { UserDefaults.standard.bool(forKey: hideWhenMinimizedKey) }
     static let launchAtLoginKey = "LaunchAtLoginEnabled"
     static let hideMainWindowAtLoginKey = "HideMainWindowAtLoginEnabled"
     static let keepRunningAfterWindowCloseKey = "KeepRunningAfterWindowCloseEnabled"
@@ -23,7 +40,7 @@ enum AppRuntimePreferences {
     }
 
     static var isLaunchAtLoginEnabled: Bool {
-        bool(forKey: launchAtLoginKey)
+        SMAppService.mainApp.status == .enabled
     }
 
     static var hidesMainWindowAtLogin: Bool {
@@ -43,9 +60,26 @@ enum AppRuntimePreferences {
         bool(forKey: keepRunningAfterWindowCloseKey)
     }
 
-    static func setLaunchAtLoginEnabled(_ enabled: Bool) {
+    static var loginStatusDescription: String {
+        switch SMAppService.mainApp.status {
+        case .requiresApproval: return "请在系统设置的登录项中允许本应用"
+        case .notFound: return "系统未找到应用，请安装到应用程序目录后重试"
+        default: return "登录 Mac 后自动启动 Mac-TaskManager"
+        }
+    }
+
+    static func setLaunchAtLoginEnabled(_ enabled: Bool) throws {
+        let service = SMAppService.mainApp
+        if enabled {
+            if service.status == .requiresApproval {
+                SMAppService.openSystemSettingsLoginItems()
+                return
+            }
+            if service.status != .enabled { try service.register() }
+        } else if service.status != .notRegistered {
+            try service.unregister()
+        }
         UserDefaults.standard.set(enabled, forKey: launchAtLoginKey)
-        applyLaunchAtLoginPreference()
     }
 
     static func setKeepsRunningAfterWindowClose(_ enabled: Bool) {
@@ -53,22 +87,21 @@ enum AppRuntimePreferences {
     }
 
     static func applyLaunchAtLoginPreference() {
-        let service = SMAppService.mainApp
-
+        // Register the default only once. Respect subsequent changes in System Settings.
+        guard UserDefaults.standard.object(forKey: launchAtLoginKey) == nil,
+              Bundle.main.bundleURL.pathExtension == "app" else { return }
         do {
-            if isLaunchAtLoginEnabled {
-                guard service.status != .enabled else { return }
-                try service.register()
+            if SMAppService.mainApp.status == .notRegistered {
+                try setLaunchAtLoginEnabled(true)
             } else {
-                guard service.status != .notRegistered else { return }
-                try service.unregister()
+                UserDefaults.standard.set(isLaunchAtLoginEnabled, forKey: launchAtLoginKey)
             }
         } catch {
-            // A debug executable cannot register itself as a login item. The
-            // packaged app retries this preference on its next launch.
-            NSLog("Unable to update Mac-TaskManager launch-at-login setting: %@", error.localizedDescription)
+            loginError = error.localizedDescription
         }
     }
+
+    static var loginError: String?
 
     private static func bool(forKey key: String) -> Bool {
         guard UserDefaults.standard.object(forKey: key) != nil else { return true }

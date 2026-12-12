@@ -1,5 +1,4 @@
 import AppKit
-import CoreServices
 import Security
 
 public struct StartupItem: Identifiable, Codable {
@@ -10,7 +9,6 @@ public struct StartupItem: Identifiable, Codable {
     public var enabled: Bool?
     public var source: String
     public var service: ServiceIdentifier?
-    public var legacyURL: URL?
     public var requiresSettings = false
     public var protectionReason: String?
     public var backgroundIdentifier: String?
@@ -36,12 +34,10 @@ public enum StartupCatalog {
     // The read-only subprocess must use the application's existing login-item preferences.
     private static let preferences = UserDefaults(suiteName: "local.Mac-TaskManager") ?? .standard
     static let disabledLoginKey = "DisabledLegacyLoginItems"
-    static let hiddenLoginKey = "DisabledLegacyLoginItemHidden"
 
     public static func load(services: [ServiceRecord], backgroundOutput: String? = nil) -> (items: [StartupItem], warnings: [String]) {
         var warnings: [String] = []
         var items = serviceItems(services, enrichMetadata: true)
-        do { items += try legacyLoginItems() } catch { warnings.append(error.localizedDescription) }
         var background: [StartupItem] = []
         if let backgroundOutput {
             if backgroundOutput.contains("Records for UID ") { background = parseBTM(backgroundOutput, uid: getuid()) }
@@ -61,7 +57,14 @@ public enum StartupCatalog {
             !knownLabels.contains(item.backgroundIdentifier ?? "")
                 && !(item.path.map { knownPaths.contains(URL(fileURLWithPath: $0).standardizedFileURL.path) } ?? false)
         }
-        // The legacy list can contain multiple bookmarks for the same application.
+        // Keep recovery paths from older builds, but prefer macOS's live record.
+        let livePaths = Set(items.compactMap(\.path))
+        for path in preferences.stringArray(forKey: disabledLoginKey) ?? [] where !livePaths.contains(path) {
+            let url = URL(fileURLWithPath: path)
+            items.append(StartupItem(id: "login:\(path)", name: applicationName(path) ?? url.deletingPathExtension().lastPathComponent,
+                publisher: publisher(path), path: path, enabled: nil,
+                source: "旧版禁用记录（可在登录项中重新添加）", requiresSettings: true))
+        }
         var seen = Set<String>()
         return (items.filter { seen.insert($0.id).inserted }, warnings)
     }
@@ -132,71 +135,6 @@ public enum StartupCatalog {
                 backgroundIdentifier: serviceLabel))
         }
         return Dictionary(result.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).map(\.value)
-    }
-
-    public static func legacyLoginItems() throws -> [StartupItem] {
-        guard let list = LSSharedFileListCreate(nil, kLSSharedFileListSessionLoginItems.takeUnretainedValue(), nil)?.takeRetainedValue(),
-              let snapshot = LSSharedFileListCopySnapshot(list, nil)?.takeRetainedValue() as? [LSSharedFileListItem] else {
-            throw ManagementFailure("无法读取传统登录项。")
-        }
-        var items: [StartupItem] = []
-        for item in snapshot {
-            guard let url = LSSharedFileListItemCopyResolvedURL(item, UInt32(kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes), nil)?.takeRetainedValue() as URL? else { continue }
-            items.append(StartupItem(id: "login:\(url.path)", name: applicationName(url.path) ?? url.deletingPathExtension().lastPathComponent,
-                publisher: publisher(url.path), path: url.path, enabled: true, source: "登录时打开", legacyURL: url))
-        }
-        let disabled = preferences.stringArray(forKey: disabledLoginKey) ?? []
-        let live = Set(items.map(\.id))
-        for path in disabled where !live.contains("login:\(path)") {
-            let url = URL(fileURLWithPath: path)
-            items.append(StartupItem(id: "login:\(path)", name: applicationName(path) ?? url.deletingPathExtension().lastPathComponent,
-                publisher: publisher(path), path: path, enabled: false, source: "登录时打开（由本软件禁用）", legacyURL: url))
-        }
-        return items
-    }
-
-    public static func setLegacy(_ url: URL, enabled: Bool) throws {
-        guard !enabled || FileManager.default.fileExists(atPath: url.path) else { throw ManagementFailure("登录项目标已不存在，请重新安装相关应用。") }
-        guard let list = LSSharedFileListCreate(nil, kLSSharedFileListSessionLoginItems.takeUnretainedValue(), nil)?.takeRetainedValue() else {
-            throw ManagementFailure("无法访问登录项列表。")
-        }
-        let originalDisabled = preferences.stringArray(forKey: disabledLoginKey) ?? []
-        let originalHidden = preferences.dictionary(forKey: hiddenLoginKey) as? [String: Bool] ?? [:]
-        guard let snapshot = LSSharedFileListCopySnapshot(list, nil)?.takeRetainedValue() as? [LSSharedFileListItem] else {
-            throw ManagementFailure("无法读取登录项，未更改启动设置。")
-        }
-        let current = snapshot.first { item in
-            (LSSharedFileListItemCopyResolvedURL(item, UInt32(kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes), nil)?.takeRetainedValue() as URL?) == url
-        }
-        guard enabled || current != nil else { throw ManagementFailure("登录项已经移除，请刷新后重试。") }
-        var hidden = originalHidden
-        if let current, let value = LSSharedFileListItemCopyProperty(current, kLSSharedFileListLoginItemHidden.takeUnretainedValue())?.takeRetainedValue() as? Bool {
-            hidden[url.path] = value
-        }
-        let properties = [kLSSharedFileListLoginItemHidden.takeUnretainedValue() as String: hidden[url.path] ?? false] as CFDictionary
-        var inserted: LSSharedFileListItem?
-        if enabled {
-            if current == nil {
-                inserted = LSSharedFileListInsertItemURL(list, kLSSharedFileListItemLast.takeUnretainedValue(), nil, nil, url as CFURL, properties, nil)
-                guard inserted != nil else { throw ManagementFailure("无法启用登录项。") }
-            }
-        } else if let current, LSSharedFileListItemRemove(list, current) != noErr {
-            throw ManagementFailure("无法禁用登录项。")
-        }
-        var disabled = Set(originalDisabled)
-        if enabled { disabled.remove(url.path) } else { disabled.insert(url.path) }
-        preferences.set(Array(disabled), forKey: disabledLoginKey)
-        preferences.set(hidden, forKey: hiddenLoginKey)
-        do {
-            let confirmed = try legacyLoginItems().first { $0.id == "login:\(url.path)" }
-            guard confirmed?.enabled == enabled else { throw ManagementFailure("系统未确认登录项状态，请在系统设置中检查。") }
-        } catch {
-            if let inserted { _ = LSSharedFileListItemRemove(list, inserted) }
-            if !enabled { _ = LSSharedFileListInsertItemURL(list, kLSSharedFileListItemLast.takeUnretainedValue(), nil, nil, url as CFURL, properties, nil) }
-            preferences.set(originalDisabled, forKey: disabledLoginKey)
-            preferences.set(originalHidden, forKey: hiddenLoginKey)
-            throw error
-        }
     }
 
     public static func enclosingApplication(_ path: String?) -> URL? {

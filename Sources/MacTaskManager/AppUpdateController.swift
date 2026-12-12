@@ -24,7 +24,8 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
     private var receivedBytes: UInt64 = 0
     private var expectedBytes: UInt64 = 0
     private var installationApproved = false
-    private var terminationPending = false
+    private var pendingTermination: (() -> Void)?
+    private var terminationPending: Bool { pendingTermination != nil }
 
     var canCancel: Bool { cancellation != nil }
 
@@ -100,13 +101,14 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
         }
     }
 
-    func applicationShouldTerminate() -> NSApplication.TerminateReply {
+    func prepareForTermination(completion: @escaping () -> Void) {
         guard !installationApproved,
-              updater?.sessionInProgress == true || installationReply != nil else { return .terminateNow }
-        terminationPending = true
-        // Sparkle must cancel its prepared installer before the app exits without consent.
-        DispatchQueue.main.async { self.cancelCurrentUpdate() }
-        return .terminateLater
+              updater?.sessionInProgress == true || installationReply != nil else {
+            completion()
+            return
+        }
+        pendingTermination = completion
+        cancelCurrentUpdate()
     }
 
     private func cancelCurrentUpdate() {
@@ -129,9 +131,9 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
     }
 
     private func finishPendingTermination() {
-        guard terminationPending else { return }
-        terminationPending = false
-        NSApp.reply(toApplicationShouldTerminate: true)
+        let completion = pendingTermination
+        pendingTermination = nil
+        completion?()
     }
 
     private func refreshSessionState() {

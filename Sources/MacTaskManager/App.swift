@@ -115,14 +115,26 @@ class SystemMonitor: ObservableObject {
         loadHardwareInfo()
     }
 
+    private var refreshing = false
+
     func startMonitoring() {
         updateData()
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        setUpdateSpeed(AppRuntimePreferences.updateSpeed)
+    }
+
+    func setUpdateSpeed(_ speed: String) {
+        timer?.invalidate()
+        timer = nil
+        guard let interval = AppRuntimePreferences.interval(for: speed) else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.updateData()
         }
     }
 
     func updateData() {
+        // All refresh requests originate on the main queue. Drop overlapping ticks.
+        guard !refreshing else { return }
+        refreshing = true
         refreshQueue.async { [weak self] in
             guard let self else { return }
             self.updateProcesses()
@@ -132,6 +144,7 @@ class SystemMonitor: ObservableObject {
             self.scheduleNetworkRateUpdate()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                self.refreshing = false
                 self.monitoringLogs.recordSystemSnapshot(self.monitoringLogSnapshot())
             }
         }
@@ -486,21 +499,8 @@ class SystemMonitor: ObservableObject {
         let processorCount = max(Foundation.ProcessInfo.processInfo.activeProcessorCount, 1)
         let gpuSample = sampleGPUUsage()
 
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/ps")
-        task.arguments = ["-axo", "pid=,ppid=,etime=,pcpu=,rss=,uid=,user=,stat=,command="]
-
-        let pipe = Pipe()
-        task.standardOutput = pipe
-
-        do {
-            try task.run()
-        } catch {
-            return
-        }
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(decoding: data, as: UTF8.self)
+        guard let output = commandOutput(executablePath: "/bin/ps",
+            arguments: ["-axo", "pid=,ppid=,etime=,pcpu=,rss=,uid=,user=,stat=,command="], timeout: 4) else { return }
 
         let lines = output.components(separatedBy: "\n")
 
@@ -768,35 +768,7 @@ class SystemMonitor: ObservableObject {
         arguments: [String],
         timeout: TimeInterval
     ) -> String? {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: executablePath)
-        task.arguments = arguments
-
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = Pipe()
-
-        let finished = DispatchSemaphore(value: 0)
-        task.terminationHandler = { _ in
-            finished.signal()
-        }
-
-        do {
-            try task.run()
-        } catch {
-            return nil
-        }
-
-        if finished.wait(timeout: .now() + timeout) == .timedOut {
-            task.terminate()
-            if finished.wait(timeout: .now() + 0.25) == .timedOut {
-                kill(task.processIdentifier, SIGKILL)
-            }
-            return nil
-        }
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(decoding: data, as: UTF8.self)
+        try? ManagementCommand.run(executablePath, arguments, timeout: timeout)
     }
 
     private func displayName(pid: Int32, command: String, app: NSRunningApplication?, isApp: Bool) -> String {
@@ -1023,23 +995,8 @@ class SystemMonitor: ObservableObject {
     }
 
     func updatePorts() {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        task.arguments = ["-iTCP", "-sTCP:LISTEN", "-P", "-n"]
-
-        let pipe = Pipe()
-        let errorPipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = errorPipe
-
-        do {
-            try task.run()
-        } catch {
-            return
-        }
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(decoding: data, as: UTF8.self)
+        guard let output = commandOutput(executablePath: "/usr/sbin/lsof",
+            arguments: ["-iTCP", "-sTCP:LISTEN", "-P", "-n"], timeout: 4) else { return }
 
         var ports: [PortEntry] = []
         var seen = Set<String>()
@@ -1072,14 +1029,17 @@ class SystemMonitor: ObservableObject {
         }
     }
 
-    @discardableResult
-    func killProcess(pid: Int32, mode: ProcessTerminationMode) -> Bool {
-        guard kill(pid, mode.signal) == 0 else { return false }
+    func killProcess(_ process: AppProcess, mode: ProcessTerminationMode) throws {
+        guard process.matchesLiveProcess() else {
+            throw ManagementFailure("进程已退出、身份已变化或当前账户无权结束该进程。")
+        }
+        guard kill(process.pid, mode.signal) == 0 else {
+            throw ManagementFailure(String(cString: strerror(errno)))
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             self.updateData()
         }
-        return true
     }
 
     func launchTask(command: String) -> Bool {
@@ -1220,7 +1180,7 @@ enum AppTheme: String, CaseIterable {
 }
 
 final class ProcessSelectionState: ObservableObject {
-    @Published var selectedPID: Int32?
+    @Published var identity: ProcessIdentity?
 }
 
 final class ContentViewState: ObservableObject {
@@ -1252,12 +1212,27 @@ final class ContentViewState: ObservableObject {
     @Published var defaultStartPage = UserDefaults.standard.string(forKey: "DefaultStartPage") ?? "进程" {
         didSet { UserDefaults.standard.set(defaultStartPage, forKey: "DefaultStartPage") }
     }
-    @Published var updateSpeed = "常规"
-    @Published var launchAtLoginEnabled = AppRuntimePreferences.isLaunchAtLoginEnabled {
-        didSet {
-            AppRuntimePreferences.setLaunchAtLoginEnabled(launchAtLoginEnabled)
-        }
+    @Published var updateSpeed = AppRuntimePreferences.updateSpeed {
+        didSet { UserDefaults.standard.set(updateSpeed, forKey: AppRuntimePreferences.updateSpeedKey) }
     }
+    @Published private(set) var launchAtLoginEnabled = AppRuntimePreferences.isLaunchAtLoginEnabled
+    @Published private(set) var loginStatus = AppRuntimePreferences.loginStatusDescription
+
+    func refreshLoginStatus() {
+        launchAtLoginEnabled = AppRuntimePreferences.isLaunchAtLoginEnabled
+        loginStatus = AppRuntimePreferences.loginError ?? AppRuntimePreferences.loginStatusDescription
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try AppRuntimePreferences.setLaunchAtLoginEnabled(enabled)
+            AppRuntimePreferences.loginError = nil
+        } catch {
+            AppRuntimePreferences.loginError = "开机自启变更失败：\(error.localizedDescription)"
+        }
+        refreshLoginStatus()
+    }
+
     @Published var hideMainWindowAtLogin = AppRuntimePreferences.hidesMainWindowAtLogin {
         didSet {
             AppRuntimePreferences.setHidesMainWindowAtLogin(hideMainWindowAtLogin)
@@ -1284,9 +1259,18 @@ final class ContentViewState: ObservableObject {
         }
     }
     @Published var windowManagementExpanded = true
-    @Published var alwaysOnTop = false
-    @Published var minimizeOnUse = true
-    @Published var hideWhenMinimized = false
+    @Published var alwaysOnTop = AppRuntimePreferences.alwaysOnTop {
+        didSet {
+            UserDefaults.standard.set(alwaysOnTop, forKey: AppRuntimePreferences.alwaysOnTopKey)
+            AppDelegate.shared?.mainWindow?.level = alwaysOnTop ? .floating : .normal
+        }
+    }
+    @Published var minimizeOnUse = UserDefaults.standard.object(forKey: AppRuntimePreferences.minimizeOnUseKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(minimizeOnUse, forKey: AppRuntimePreferences.minimizeOnUseKey) }
+    }
+    @Published var hideWhenMinimized = AppRuntimePreferences.hideWhenMinimized {
+        didSet { UserDefaults.standard.set(hideWhenMinimized, forKey: AppRuntimePreferences.hideWhenMinimizedKey) }
+    }
 
     private var processTableCacheKey: ProcessTableCacheKey?
     private var processTableCache: ProcessTableData?
@@ -1549,7 +1533,7 @@ struct ContentView: View {
             }
         }
         .alert(
-            "导出系统运行日志",
+            "系统运行日志",
             isPresented: Binding(
                 get: { monitoringLogs.exportErrorMessage != nil },
                 set: { presented in
@@ -1559,6 +1543,9 @@ struct ContentView: View {
                 }
             )
         ) {
+            if !monitoringLogs.isPersistenceEnabled, monitoringLogs.exportErrorMessage?.hasPrefix("清除历史日志失败") == true {
+                Button("重试清除") { monitoringLogs.clearHistory() }
+            }
             Button("确定", role: .cancel) {
                 monitoringLogs.clearExportError()
             }
@@ -1566,7 +1553,8 @@ struct ContentView: View {
             Text(monitoringLogs.exportErrorMessage ?? "")
         }
         .onAppear {
-            state.processSelection.selectedPID = nil
+            state.refreshLoginStatus()
+            state.processSelection.identity = nil
             AppTheme.applyToApplication(state.selectedAppTheme)
             if NSApp.isActive {
                 authorization.start()
@@ -1575,6 +1563,7 @@ struct ContentView: View {
         .onReceive(
             NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
         ) { _ in
+            state.refreshLoginStatus()
             authorization.start()
         }
         .onChange(of: authorization.isPresented) { isPresented in
@@ -1584,6 +1573,9 @@ struct ContentView: View {
                 state.management.refreshAuthorization()
                 state.management.refresh(page: state.selectedPage, force: true)
             }
+        }
+        .onChange(of: state.updateSpeed) { speed in
+            monitor.setUpdateSpeed(speed)
         }
         .onChange(of: state.appTheme) { _ in
             AppTheme.applyToApplication(state.selectedAppTheme)
@@ -1654,7 +1646,7 @@ struct TaskManagerTitleBar: View {
 
                 HStack(spacing: 0) {
                     WindowControlButton(icon: "minus") {
-                        NSApp.keyWindow?.miniaturize(nil)
+                        AppDelegate.shared?.minimizeMainWindow()
                     }
                     WindowControlButton(icon: "square") {
                         NSApp.keyWindow?.zoom(nil)
@@ -1975,12 +1967,12 @@ struct TaskManagerCommandBar: View {
     @ObservedObject var selection: ProcessSelectionState
 
     var selectedProcess: AppProcess? {
-        guard let pid = selection.selectedPID else { return nil }
-        return monitor.processes.first { $0.pid == pid }
+        guard let identity = selection.identity else { return nil }
+        return monitor.processes.first { $0.metadata.identity == identity }
     }
 
     var canEndTask: Bool {
-        selectedProcess != nil
+        selectedProcess?.canTerminate == true
     }
 
     var body: some View {
@@ -2039,7 +2031,8 @@ struct TaskManagerCommandBar: View {
         alert.addButton(withTitle: "取消")
 
         if alert.runModal() == .alertFirstButtonReturn {
-            monitor.killProcess(pid: process.pid, mode: mode)
+            do { try monitor.killProcess(process, mode: mode) }
+            catch { showFailure("无法结束进程", detail: error.localizedDescription) }
         }
     }
 
@@ -2130,6 +2123,9 @@ struct RunTaskDialog: View {
                         state.runTaskCommand = ""
                         state.runTaskError = ""
                         dismiss()
+                        if state.minimizeOnUse {
+                            DispatchQueue.main.async { AppDelegate.shared?.minimizeMainWindow() }
+                        }
                     } else {
                         state.runTaskError = "无法启动该任务，请检查命令或路径。"
                     }
@@ -2272,7 +2268,7 @@ struct RunningApplicationsPopover: View {
         .background(TaskManagerStyle.chrome)
         .preferredColorScheme(selectedAppTheme.preferredColorScheme)
         .onAppear {
-            monitor.updateData()
+            if AppRuntimePreferences.updateSpeed != "已暂停" { monitor.updateData() }
             if let selectedPID = popoverState.selectedPID, !appRows.contains(where: { $0.id == selectedPID }) {
                 popoverState.selectedPID = nil
             }
@@ -2360,9 +2356,9 @@ struct RunningApplicationsPopover: View {
             HStack {
                 let mode = ProcessTerminationMode.current
                 PopoverKillButton(compact: compactMenuBarList, processName: process.name, mode: mode) {
-                    guard monitor.killProcess(pid: process.pid, mode: mode) else {
-                        let reason = String(cString: strerror(errno))
-                        terminationError = "无法\(mode.rawValue) \(process.name)：\(reason)"
+                    do { try monitor.killProcess(process, mode: mode) }
+                    catch {
+                        terminationError = "无法\(mode.rawValue) \(process.name)：\(error.localizedDescription)"
                         return
                     }
                     terminationError = nil
@@ -3361,12 +3357,12 @@ struct SettingsPage: View {
                 SettingsOptionRow(
                     icon: "power",
                     title: "开机自启",
-                    subtitle: "登录 Mac 后自动启动 Mac-TaskManager"
+                    subtitle: state.loginStatus
                 ) {
                     SettingsDropdown(
                         selection: Binding(
                             get: { state.launchAtLoginEnabled ? "开启" : "关闭" },
-                            set: { state.launchAtLoginEnabled = $0 == "开启" }
+                            set: { state.setLaunchAtLogin($0 == "开启") }
                         ),
                         options: ["开启", "关闭"],
                         identifier: "launch-at-login",
@@ -3539,7 +3535,7 @@ struct SettingsPage: View {
                 ) {
                     VStack(spacing: 0) {
                         SettingsCheckRow(title: "置于顶层", isOn: $state.alwaysOnTop)
-                        SettingsCheckRow(title: "使用时最小化", isOn: $state.minimizeOnUse)
+                        SettingsCheckRow(title: "运行新任务后最小化", isOn: $state.minimizeOnUse)
                         SettingsCheckRow(title: "最小化时隐藏", isOn: $state.hideWhenMinimized, showsDivider: false)
                     }
                     .frame(width: 290, alignment: .leading)
@@ -3946,7 +3942,15 @@ struct TaskManagerProcessTable: View {
             metricWidth: metricWidth,
             terminationMode: state.terminationMode,
             onToggleExpanded: toggleExpanded,
-            onKillProcess: { pid in monitor.killProcess(pid: pid, mode: state.terminationMode) }
+            onKillProcess: { process in
+                do { try monitor.killProcess(process, mode: state.terminationMode) }
+                catch {
+                    let alert = NSAlert()
+                    alert.messageText = "无法结束 \(process.name)"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
+                }
+            }
         )
     }
 
@@ -3967,7 +3971,7 @@ private struct ProcessTableRows: View {
     let metricWidth: CGFloat
     let terminationMode: ProcessTerminationMode
     let onToggleExpanded: (Int32) -> Void
-    let onKillProcess: (Int32) -> Void
+    let onKillProcess: (AppProcess) -> Void
 
     var body: some View {
         ForEach(rows) { row in
@@ -3977,7 +3981,7 @@ private struct ProcessTableRows: View {
                 hasChildren: row.hasChildren,
                 childCount: row.childCount,
                 isExpanded: row.isExpanded,
-                selected: selection.selectedPID == row.process.pid,
+                selected: selection.identity != nil && selection.identity == row.process.metadata.identity,
                 nameWidth: nameWidth,
                 actionWidth: actionWidth,
                 metricWidth: metricWidth,
@@ -3990,18 +3994,18 @@ private struct ProcessTableRows: View {
                 ),
                 terminationMode: terminationMode,
                 onToggleExpanded: { onToggleExpanded(row.process.pid) },
-                onKillProcess: { onKillProcess(row.process.pid) }
+                onKillProcess: { onKillProcess(row.process) }
             )
             .equatable()
-            .onTapGesture { select(row.process.pid) }
+            .onTapGesture { select(row.process) }
             .onHover { hovering in
-                if hovering { select(row.process.pid) }
+                if hovering { select(row.process) }
             }
         }
     }
 
-    private func select(_ pid: Int32) {
-        if selection.selectedPID != pid { selection.selectedPID = pid }
+    private func select(_ process: AppProcess) {
+        if selection.identity != process.metadata.identity { selection.identity = process.metadata.identity }
     }
 }
 
@@ -4159,8 +4163,9 @@ struct ProcessTableRow: View, Equatable {
     let onKillProcess: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        // Actions use the stable PID; only changed display inputs need a new body.
         lhs.process.pid == rhs.process.pid
+            && lhs.process.metadata.identity == rhs.process.metadata.identity
+            && lhs.process.canTerminate == rhs.process.canTerminate
             && lhs.process.name == rhs.process.name
             && lhs.process.isApp == rhs.process.isApp
             && lhs.process.icon === rhs.process.icon
@@ -4367,10 +4372,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let monitor: SystemMonitor
     let fanControl: FanControlModel
     private var menuBarStatusController: MenuBarStatusController?
+    private let instanceLock: InstanceLock
+    private var terminating = false
     private var buttonObservations: [NSKeyValueObservation] = []
     weak var mainWindow: NSWindow?
 
     override init() {
+        // Take ownership before starting any timers or opening shared history.
+        do {
+            let directory = try FileManager.default.url(for: .applicationSupportDirectory,
+                in: .userDomainMask, appropriateFor: nil, create: true)
+            instanceLock = try InstanceLock(at: directory.appendingPathComponent("local.Mac-TaskManager.lock"))
+        } catch let error as POSIXError where error.code == .EAGAIN {
+            DistributedNotificationCenter.default().postNotificationName(
+                .init("local.Mac-TaskManager.reopen"), object: nil, userInfo: nil, deliverImmediately: true)
+            exit(EXIT_SUCCESS)
+        } catch {
+            NSAlert(error: error).runModal()
+            exit(EXIT_FAILURE)
+        }
+        // Older installed builds do not take the lock. Reuse them during migration.
+        if let identifier = Bundle.main.bundleIdentifier,
+           let running = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+            .first(where: { $0.processIdentifier != getpid() && $0.isFinishedLaunching && !$0.isTerminated }) {
+            running.unhide()
+            running.activate(options: [.activateAllWindows])
+            exit(EXIT_SUCCESS)
+        }
         let monitoringLogs = MonitoringLogRecorder()
         let monitor = SystemMonitor(monitoringLogs: monitoringLogs)
         self.monitoringLogs = monitoringLogs
@@ -4378,6 +4406,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.fanControl = FanControlModel(monitor: monitor, monitoringLogs: monitoringLogs)
         super.init()
         Self.shared = self
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(reopenExistingWindow(_:)),
+            name: .init("local.Mac-TaskManager.reopen"), object: nil)
+    }
+
+    @objc private func reopenExistingWindow(_ notification: Notification) {
+        DispatchQueue.main.async { self.showMainWindow() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -4417,7 +4451,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        AppUpdateController.shared.applicationShouldTerminate()
+        guard !terminating else { return .terminateLater }
+        terminating = true
+        DispatchQueue.main.async {
+            AppUpdateController.shared.prepareForTermination {
+                self.fanControl.shutdown { sender.reply(toApplicationShouldTerminate: true) }
+            }
+        }
+        return .terminateLater
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -4455,6 +4496,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func minimizeMainWindow() {
+        if AppRuntimePreferences.hideWhenMinimized {
+            mainWindow?.orderOut(nil)
+        } else {
+            mainWindow?.miniaturize(nil)
+        }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow,
+              AppRuntimePreferences.hideWhenMinimized else { return }
+        window.orderOut(nil)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if AppRuntimePreferences.keepsRunningAfterWindowClose {
             sender.orderOut(nil)
@@ -4465,7 +4520,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         menuBarStatusController?.invalidate()
-        fanControl.shutdown()
         monitoringLogs.shutdown()
         monitor.appHistory.shutdown()
     }
@@ -4491,6 +4545,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard window.canBecomeMain, !(window is NSPanel) else { continue }
             self.mainWindow = window
             window.delegate = self
+            window.level = AppRuntimePreferences.alwaysOnTop ? .floating : .normal
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]

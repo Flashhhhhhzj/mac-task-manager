@@ -3,6 +3,16 @@ import AppKit
 @main
 enum ProcessTableChecks {
     static func main() {
+        let match = ProcessTableData.make(processes: processes, searchText: "Zulu", frozenProcessOrder: nil, expandedProcessIDs: [])
+        precondition(match.appProcessRows.first?.resources.memoryUsage == 500)
+        precondition(match.appProcessRows.first?.resources.cpuUsage == 10)
+        var target = processes[0]
+        target.metadata.uid = getuid()
+        let original = ProcessIdentity(pid: target.pid, startSeconds: 1, startMicroseconds: 0)
+        precondition(!target.matchesLiveProcess { _ in nil })
+        target.metadata.identity = original
+        precondition(target.matchesLiveProcess { _ in original })
+        precondition(!target.matchesLiveProcess { ProcessIdentity(pid: $0, startSeconds: 2, startMicroseconds: 0) })
         checkSortSelection()
         checkEveryColumn()
         checkTreeAndResources()

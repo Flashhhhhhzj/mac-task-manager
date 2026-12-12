@@ -96,3 +96,25 @@ public enum FanControlXPC {
     )
     func stopCoolMode(withReply reply: @escaping (Bool, String?) -> Void)
 }
+
+// Recovery is latched until the entire handoff (including the journal) succeeds.
+public struct FanRecoveryWatchdog {
+    public private(set) var recovering: Bool
+    private var lastHeartbeat: ContinuousClock.Instant
+
+    public init(recovering: Bool, now: ContinuousClock.Instant = .now) {
+        self.recovering = recovering
+        lastHeartbeat = now
+    }
+
+    public mutating func heartbeat(at now: ContinuousClock.Instant = .now) {
+        if !recovering { lastHeartbeat = now }
+    }
+
+    public func needsRecovery(hasControlledFans: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        recovering || (hasControlledFans && lastHeartbeat.duration(to: now) >= .seconds(10))
+    }
+
+    public mutating func beginRecovery() { recovering = true }
+    public mutating func finishRecovery() { recovering = false }
+}

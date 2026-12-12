@@ -23,7 +23,15 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Check shell scripts
-        run: bash -n build.sh scripts/*.sh
+        run: |
+          for script in build.sh scripts/*.sh; do
+            bash -n "$script"
+          done
+
+      - name: Check archive replacement and single-instance lock
+        run: |
+          swiftc Sources/MacTaskManager/RuntimeFiles.swift Tests/MacTaskManagerTests/RuntimeFilesChecks.swift -o "$RUNNER_TEMP/RuntimeFilesChecks"
+          "$RUNNER_TEMP/RuntimeFilesChecks"
 
       - name: Build app and privileged helper
         run: |

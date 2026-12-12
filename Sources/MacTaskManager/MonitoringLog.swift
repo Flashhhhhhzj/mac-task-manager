@@ -65,7 +65,16 @@ final class MonitoringLogRecorder: ObservableObject {
         if enabled {
             journal.startRecording()
         } else {
-            journal.stopAndDelete()
+            clearHistory()
+        }
+    }
+
+    func clearHistory() {
+        guard !isPersistenceEnabled else { return }
+        journal.stopAndDelete { [weak self] error in
+            if let error {
+                self?.exportErrorMessage = "清除历史日志失败，可重试。\n\(error.localizedDescription)"
+            }
         }
     }
 
@@ -105,6 +114,7 @@ final class MonitoringLogRecorder: ObservableObject {
         let fanSnapshot = latestFanSnapshot
         let coolModeDecision = latestCoolModeDecision
         let persistenceEnabled = isPersistenceEnabled
+        let interval = AppRuntimePreferences.interval(for: AppRuntimePreferences.updateSpeed)
         isExporting = true
 
         DispatchQueue.global(qos: .userInitiated).async { [journal] in
@@ -121,7 +131,9 @@ final class MonitoringLogRecorder: ObservableObject {
                     attributes: [.posixPermissions: 0o700]
                 )
 
-                let coverage = try journal.copyRetainedSegments(to: exportDirectory)
+                let coverage = persistenceEnabled
+                    ? try journal.copyRetainedSegments(to: exportDirectory)
+                    : MonitoringLogJournal.Coverage.empty
                 let currentSnapshot = MonitoringLogCurrentSnapshot(
                     exportedAt: Date(),
                     system: systemSnapshot,
@@ -136,7 +148,7 @@ final class MonitoringLogRecorder: ObservableObject {
                     applicationName: "Mac-TaskManager",
                     exportedAt: Date(),
                     recordingWasEnabled: persistenceEnabled,
-                    samplingIntervalSeconds: 2,
+                    samplingIntervalSeconds: Int(interval ?? 0),
                     retentionIntervalSeconds: MonitoringLogPreferences.retentionInterval,
                     maximumStorageBytes: MonitoringLogPreferences.maximumStorageBytes,
                     historicalCoverageStart: coverage.start,
@@ -146,10 +158,9 @@ final class MonitoringLogRecorder: ObservableObject {
                 )
                 try Self.writeJSON(manifest, named: "manifest.json", in: exportDirectory)
 
-                if fileManager.fileExists(atPath: destinationURL.path) {
-                    try fileManager.removeItem(at: destinationURL)
+                try AtomicArchive.write(to: destinationURL) { temporary in
+                    try Self.createZIPArchive(from: exportDirectory, to: temporary)
                 }
-                try Self.createZIPArchive(from: exportDirectory, to: destinationURL)
                 result = .success(destinationURL)
             } catch {
                 result = .failure(error)
@@ -197,7 +208,7 @@ final class MonitoringLogRecorder: ObservableObject {
             sourceURL.path,
             destinationURL.path
         ]
-        task.standardError = Pipe()
+        task.standardError = FileHandle.nullDevice
         try task.run()
         task.waitUntilExit()
 
@@ -387,6 +398,7 @@ private final class MonitoringLogJournal {
     }
 
     struct Coverage {
+        static let empty = Coverage(start: nil, end: nil, segmentCount: 0, includedFiles: [])
         let start: Date?
         let end: Date?
         let segmentCount: Int
@@ -427,7 +439,7 @@ private final class MonitoringLogJournal {
         }
     }
 
-    func stopAndDelete() {
+    func stopAndDelete(completion: @escaping (Error?) -> Void) {
         writerQueue.async { [weak self] in
             guard let self else { return }
             self.isRecording = false
@@ -435,7 +447,15 @@ private final class MonitoringLogJournal {
             self.activeSegmentURL = nil
             self.activeSegmentStartedAt = nil
             self.activeSegmentBytes = 0
-            try? self.fileManager.removeItem(at: self.rootURL)
+            do {
+                try self.fileManager.removeItem(at: self.rootURL)
+            } catch CocoaError.fileNoSuchFile {
+                // Already absent.
+            } catch {
+                DispatchQueue.main.async { completion(error) }
+                return
+            }
+            DispatchQueue.main.async { completion(nil) }
         }
     }
 
@@ -458,8 +478,8 @@ private final class MonitoringLogJournal {
     func copyRetainedSegments(to destinationRoot: URL) throws -> Coverage {
         try writerQueue.sync {
             synchronizeHandles()
-            guard fileManager.fileExists(atPath: rootURL.path) else {
-                return Coverage(start: nil, end: nil, segmentCount: 0, includedFiles: [])
+            guard isRecording, fileManager.fileExists(atPath: rootURL.path) else {
+                return .empty
             }
             cleanupExpiredSegments(now: Date())
 
