@@ -1259,6 +1259,12 @@ final class ContentViewState: ObservableObject {
         }
     }
     @Published var windowManagementExpanded = true
+    @Published var usesNativeWindowControls = AppRuntimePreferences.usesNativeWindowControls {
+        didSet {
+            UserDefaults.standard.set(usesNativeWindowControls, forKey: AppRuntimePreferences.nativeWindowControlsKey)
+            AppDelegate.shared?.updateWindowControls()
+        }
+    }
     @Published var alwaysOnTop = AppRuntimePreferences.alwaysOnTop {
         didSet {
             UserDefaults.standard.set(alwaysOnTop, forKey: AppRuntimePreferences.alwaysOnTopKey)
@@ -1612,8 +1618,8 @@ struct TaskManagerTitleBar: View {
                         .font(.system(size: 17, weight: .medium))
                         .foregroundColor(TaskManagerStyle.text)
                 }
-                .frame(width: 272, alignment: .leading)
-                .padding(.leading, 22)
+                .padding(.leading, state.usesNativeWindowControls ? 96 : 22)
+                .frame(width: 294, alignment: .leading)
 
                 if state.selectedPage.searchable {
                     HStack(spacing: 12) {
@@ -1645,24 +1651,9 @@ struct TaskManagerTitleBar: View {
 
                 Spacer()
 
-                HStack(spacing: 0) {
-                    WindowControlButton(icon: "minus") {
-                        AppDelegate.shared?.minimizeMainWindow()
-                    }
-                    WindowControlButton(icon: "square") {
-                        NSApp.keyWindow?.zoom(nil)
-                    }
-                    WindowControlButton(icon: "xmark", isClose: true) {
-                        if let appDelegate = AppDelegate.shared {
-                            appDelegate.closeOrHideMainWindow()
-                        } else if AppRuntimePreferences.keepsRunningAfterWindowClose {
-                            (NSApp.keyWindow ?? NSApp.windows.first(where: { !($0 is NSPanel) }))?.orderOut(nil)
-                        } else {
-                            NSApp.terminate(nil)
-                        }
-                    }
+                if !state.usesNativeWindowControls {
+                    windowsControls
                 }
-                .frame(height: 64, alignment: .top)
             }
             .frame(height: 64)
             .background(TaskManagerStyle.chrome)
@@ -1674,6 +1665,27 @@ struct TaskManagerTitleBar: View {
         .onReceive(NotificationCenter.default.publisher(for: .taskManagerClearSearchFocus)) { _ in
             searchFocused = false
         }
+    }
+
+    private var windowsControls: some View {
+        HStack(spacing: 0) {
+            WindowControlButton(icon: "minus") {
+                AppDelegate.shared?.minimizeMainWindow()
+            }
+            WindowControlButton(icon: "square") {
+                NSApp.keyWindow?.zoom(nil)
+            }
+            WindowControlButton(icon: "xmark", isClose: true) {
+                if let appDelegate = AppDelegate.shared {
+                    appDelegate.closeOrHideMainWindow()
+                } else if AppRuntimePreferences.keepsRunningAfterWindowClose {
+                    (NSApp.keyWindow ?? NSApp.windows.first(where: { !($0 is NSPanel) }))?.orderOut(nil)
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+        .frame(height: 64, alignment: .top)
     }
 }
 
@@ -3312,6 +3324,24 @@ struct SettingsPage: View {
                 .zIndex(dropdownCoordinator.expandedIdentifier == "app-theme" ? 10 : 0)
 
                 SettingsOptionRow(
+                    icon: "macwindow",
+                    title: "窗口按钮样式",
+                    subtitle: "Windows 风格位于右上角，macOS 红绿灯位于左上角"
+                ) {
+                    SettingsDropdown(
+                        selection: Binding(
+                            get: { state.usesNativeWindowControls ? "macOS 红绿灯" : "Windows 风格" },
+                            set: { state.usesNativeWindowControls = $0 == "macOS 红绿灯" }
+                        ),
+                        options: ["Windows 风格", "macOS 红绿灯"],
+                        identifier: "window-controls",
+                        dropdownCoordinator: dropdownCoordinator
+                    )
+                }
+                .padding(.bottom, 12)
+                .zIndex(dropdownCoordinator.expandedIdentifier == "window-controls" ? 10 : 0)
+
+                SettingsOptionRow(
                     icon: "list.bullet",
                     title: "菜单栏列表紧凑模式",
                     subtitle: "减小菜单栏弹窗的行高，一屏显示更多应用"
@@ -4500,7 +4530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 mainWindow = window
                 window.delegate = self
             }
-            hideStandardButtons(in: window)
+            updateWindowControls()
             if window.isMiniaturized {
                 window.deminiaturize(nil)
             }
@@ -4549,12 +4579,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // AppKit can restore the title bar controls when a window returns to the foreground.
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }
-        hideStandardButtons(in: window)
+        updateWindowControls()
     }
 
-    private func hideStandardButtons(in window: NSWindow) {
+    func updateWindowControls() {
+        guard let window = mainWindow else { return }
+        // Stop enforcing the previous style before revealing the native buttons.
+        buttonObservations.removeAll()
         let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         let buttons = types.compactMap { window.standardWindowButton($0) }
+        if AppRuntimePreferences.usesNativeWindowControls {
+            buttons.forEach { $0.isHidden = false }
+            return
+        }
         buttonObservations = buttons.map { button in
             button.observe(\.isHidden, options: [.initial, .new]) { button, _ in
                 if !button.isHidden { button.isHidden = true }
@@ -4587,7 +4624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.contentViewController?.view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
             window.contentViewController?.view.layer?.cornerRadius = 0
             window.contentViewController?.view.layer?.masksToBounds = false
-            hideStandardButtons(in: window)
+            updateWindowControls()
             window.minSize = NSSize(
                 width: TaskManagerStyle.minContentWidth + TaskManagerStyle.shadowMargin * 2,
                 height: TaskManagerStyle.minContentHeight + TaskManagerStyle.shadowMargin * 2
