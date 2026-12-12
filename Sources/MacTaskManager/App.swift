@@ -1613,7 +1613,8 @@ struct TaskManagerTitleBar: View {
                 HStack(spacing: 28) {
                     AppLogoImage()
                         .frame(width: 24, height: 24)
-                        .offset(y: state.usesNativeWindowControls ? 11 : 0)
+                        .offset(x: state.usesNativeWindowControls ? -3 : 0,
+                                y: state.usesNativeWindowControls ? 11 : 0)
 
                     Text("任务管理器")
                         .font(.system(size: 17, weight: .medium))
@@ -4612,7 +4613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Center the native controls over the collapsed 62-point sidebar.
         for (index, type) in windowButtonTypes.enumerated() {
             guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
-            let center = parent.convert(NSPoint(x: 13 + CGFloat(index) * 18, y: window.frame.height - 16), from: nil)
+            let center = parent.convert(NSPoint(x: 31 + CGFloat(index - 1) * 16, y: window.frame.height - 16), from: nil)
             let frame = NSRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12)
             if button.frame != frame { button.frame = frame }
             // Preserve AppKit's drawing coordinates so the artwork scales with the frame.
