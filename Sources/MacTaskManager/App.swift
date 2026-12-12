@@ -1180,7 +1180,7 @@ enum AppTheme: String, CaseIterable {
 }
 
 final class ProcessSelectionState: ObservableObject {
-    @Published var identity: ProcessIdentity?
+    @Published var selected: AppProcess.SelectionKey?
 }
 
 final class ContentViewState: ObservableObject {
@@ -1554,7 +1554,7 @@ struct ContentView: View {
         }
         .onAppear {
             state.refreshLoginStatus()
-            state.processSelection.identity = nil
+            state.processSelection.selected = nil
             AppTheme.applyToApplication(state.selectedAppTheme)
             if NSApp.isActive {
                 authorization.start()
@@ -1966,16 +1966,11 @@ struct TaskManagerCommandBar: View {
     @ObservedObject var state: ContentViewState
     @ObservedObject var selection: ProcessSelectionState
 
-    var selectedProcess: AppProcess? {
-        guard let identity = selection.identity else { return nil }
-        return monitor.processes.first { $0.metadata.identity == identity }
-    }
-
-    var canEndTask: Bool {
-        selectedProcess?.canTerminate == true
-    }
-
     var body: some View {
+        let selectedProcess = selection.selected.flatMap { key in
+            state.processTableData(processes: monitor.processes, processVersion: monitor.processVersion)
+                .visibleProcess(matching: key)
+        }
         HStack(spacing: 0) {
             Text("进程")
                 .font(.system(size: TaskManagerStyle.pageTitleFontSize, weight: .semibold))
@@ -1991,7 +1986,7 @@ struct TaskManagerCommandBar: View {
             CommandSeparator()
                 .offset(x: -3)
 
-            CommandButton(icon: "nosign", title: state.terminationMode.rawValue, enabled: canEndTask) {
+            CommandButton(icon: "nosign", title: state.terminationMode.rawValue, enabled: selectedProcess?.canTerminate == true) {
                 if let process = selectedProcess {
                     confirmKill(process)
                 }
@@ -2018,6 +2013,9 @@ struct TaskManagerCommandBar: View {
             Rectangle()
                 .fill(TaskManagerStyle.grid)
                 .frame(height: 1)
+        }
+        .onChange(of: selectedProcess?.selectionKey) { key in
+            if key == nil { selection.selected = nil }
         }
     }
 
@@ -3981,7 +3979,7 @@ private struct ProcessTableRows: View {
                 hasChildren: row.hasChildren,
                 childCount: row.childCount,
                 isExpanded: row.isExpanded,
-                selected: selection.identity != nil && selection.identity == row.process.metadata.identity,
+                selected: selection.selected == row.process.selectionKey,
                 nameWidth: nameWidth,
                 actionWidth: actionWidth,
                 metricWidth: metricWidth,
@@ -3997,15 +3995,8 @@ private struct ProcessTableRows: View {
                 onKillProcess: { onKillProcess(row.process) }
             )
             .equatable()
-            .onTapGesture { select(row.process) }
-            .onHover { hovering in
-                if hovering { select(row.process) }
-            }
+            .onTapGesture { selection.selected = row.process.selectionKey }
         }
-    }
-
-    private func select(_ process: AppProcess) {
-        if selection.identity != process.metadata.identity { selection.identity = process.metadata.identity }
     }
 }
 
@@ -4161,6 +4152,7 @@ struct ProcessTableRow: View, Equatable {
     let terminationMode: ProcessTerminationMode
     let onToggleExpanded: () -> Void
     let onKillProcess: () -> Void
+    @State private var hovering = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.process.pid == rhs.process.pid
@@ -4219,17 +4211,17 @@ struct ProcessTableRow: View, Equatable {
             .offset(y: 2)
             .padding(.leading, 22 + CGFloat(level) * 22)
             .frame(width: nameWidth, height: TaskManagerStyle.tableRowHeight, alignment: .leading)
-            .background(selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
+            .background(hovering && !selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
             .overlay(alignment: .trailing) {
                 VerticalRule()
             }
 
             KillProcessButton(title: terminationMode.rawValue, action: onKillProcess)
                 .frame(width: actionWidth, height: TaskManagerStyle.tableRowHeight)
-            .background(selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
-            .overlay(alignment: .trailing) {
-                VerticalRule()
-            }
+                .background(hovering && !selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
+                .overlay(alignment: .trailing) {
+                    VerticalRule()
+                }
 
             ResourceCell(text: formatCPU(sample.cpuUsage), width: metricWidth, intensity: min(sample.cpuUsage / 12, 1))
             ResourceCell(text: formatGPU(sample.gpuUsage), width: metricWidth, intensity: min(sample.gpuUsage / 40, 1))
@@ -4239,6 +4231,17 @@ struct ProcessTableRow: View, Equatable {
         }
         .frame(height: TaskManagerStyle.tableRowHeight)
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .overlay(alignment: .leading) {
+            if selected {
+                TaskManagerStyle.accent.opacity(0.12)
+                    .overlay(alignment: .leading) {
+                        TaskManagerStyle.accent.frame(width: 3)
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     var rowTitle: String {

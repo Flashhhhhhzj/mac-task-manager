@@ -23,6 +23,17 @@ struct AppProcess: Identifiable {
     let status: ProcessStatus
     var metadata = ProcessMetadata()
 
+    // A missing start time still permits inspection, never termination.
+    enum SelectionKey: Equatable {
+        case identified(ProcessIdentity)
+        case unverified(pid: Int32, name: String)
+    }
+
+    var selectionKey: SelectionKey {
+        if let identity = metadata.identity { return .identified(identity) }
+        return .unverified(pid: pid, name: name)
+    }
+
     var canTerminate: Bool {
         pid > 1 && metadata.identity?.pid == pid && metadata.uid == getuid()
             && metadata.executablePath?.hasPrefix("/System/") != true
@@ -142,6 +153,15 @@ struct ProcessTableData {
     let appProcessRows: [ProcessTreeRow]
     let backgroundProcessRows: [ProcessTreeRow]
     let allProcessRows: [ProcessTreeRow]
+
+    func visibleProcess(matching key: AppProcess.SelectionKey) -> AppProcess? {
+        // Only one layout is displayed. Hidden children are not toolbar targets.
+        let groups = allProcessRows.isEmpty ? [appProcessRows, backgroundProcessRows] : [allProcessRows]
+        for rows in groups {
+            if let row = rows.first(where: { $0.process.selectionKey == key }) { return row.process }
+        }
+        return nil
+    }
 
     static func make(
         processes: [AppProcess],

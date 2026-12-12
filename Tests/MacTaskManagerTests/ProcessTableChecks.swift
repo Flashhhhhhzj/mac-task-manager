@@ -13,12 +13,13 @@ enum ProcessTableChecks {
         target.metadata.identity = original
         precondition(target.matchesLiveProcess { _ in original })
         precondition(!target.matchesLiveProcess { ProcessIdentity(pid: $0, startSeconds: 2, startMicroseconds: 0) })
+        checkRowSelection()
         checkSortSelection()
         checkEveryColumn()
         checkTreeAndResources()
         checkFrozenOrderAndSearch()
         checkGroupingToggle()
-        print("ProcessTableChecks: sort directions, grouped totals, tree order, stable ties, freeze and search passed")
+        print("ProcessTableChecks: selection, sort directions, grouped totals, tree order, stable ties, freeze and search passed")
     }
 
     private static let processes = [
@@ -28,6 +29,33 @@ enum ProcessTableChecks {
         process(30, "z daemon", cpu: 1, gpu: 8, memory: 900, disk: 40, network: 2),
         process(40, "a daemon", cpu: 8, gpu: 1, memory: 100, disk: 5, network: 30)
     ]
+
+    private static func checkRowSelection() {
+        var selected = processes[0]
+        selected.metadata.uid = getuid()
+        let unverified = selected.selectionKey
+        precondition(table(processes).visibleProcess(matching: unverified)?.pid == selected.pid)
+        precondition(table([process(selected.pid, "Other")]).visibleProcess(matching: unverified) == nil)
+        precondition(!selected.canTerminate)
+        selected.metadata.identity = ProcessIdentity(pid: selected.pid, startSeconds: 1, startMicroseconds: 0)
+        let key = selected.selectionKey
+        precondition(key != unverified)
+        precondition(table([selected]).visibleProcess(matching: unverified) == nil)
+        precondition(table([selected]).visibleProcess(matching: key)?.canTerminate == true)
+        var refreshed = process(selected.pid, selected.name, app: true, memory: 9000)
+        refreshed.metadata = selected.metadata
+        let updated = table([processes[2], refreshed])
+        precondition(updated.visibleProcess(matching: key)?.memoryUsage == 9000)
+        refreshed.metadata.identity = ProcessIdentity(pid: selected.pid, startSeconds: 2, startMicroseconds: 0)
+        precondition(table([refreshed]).visibleProcess(matching: key) == nil, "PID reuse must drop the selection")
+        let child = processes[1].selectionKey
+        precondition(table(processes, expanded: [10]).visibleProcess(matching: child)?.pid == 11)
+        precondition(table(processes).visibleProcess(matching: child) == nil)
+        let filtered = ProcessTableData.make(processes: processes, searchText: "Alpha", frozenProcessOrder: nil,
+                                             expandedProcessIDs: [], groupByType: false)
+        precondition(filtered.visibleProcess(matching: unverified) == nil)
+        precondition(filtered.visibleProcess(matching: processes[2].selectionKey)?.pid == 20)
+    }
 
     private static func checkSortSelection() {
         var sort = ProcessSort()
