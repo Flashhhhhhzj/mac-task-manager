@@ -1613,12 +1613,13 @@ struct TaskManagerTitleBar: View {
                 HStack(spacing: 28) {
                     AppLogoImage()
                         .frame(width: 24, height: 24)
+                        .offset(y: state.usesNativeWindowControls ? 11 : 0)
 
                     Text("任务管理器")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundColor(TaskManagerStyle.text)
                 }
-                .padding(.leading, state.usesNativeWindowControls ? 96 : 22)
+                .padding(.leading, 22)
                 .frame(width: 294, alignment: .leading)
 
                 if state.selectedPage.searchable {
@@ -3326,14 +3327,14 @@ struct SettingsPage: View {
                 SettingsOptionRow(
                     icon: "macwindow",
                     title: "窗口按钮样式",
-                    subtitle: "Windows 风格位于右上角，macOS 红绿灯位于左上角"
+                    subtitle: "Windows 风格位于右上角，macOS 风格位于左上角"
                 ) {
                     SettingsDropdown(
                         selection: Binding(
-                            get: { state.usesNativeWindowControls ? "macOS 红绿灯" : "Windows 风格" },
-                            set: { state.usesNativeWindowControls = $0 == "macOS 红绿灯" }
+                            get: { state.usesNativeWindowControls ? "macOS 风格" : "Windows 风格" },
+                            set: { state.usesNativeWindowControls = $0 == "macOS 风格" }
                         ),
-                        options: ["Windows 风格", "macOS 红绿灯"],
+                        options: ["Windows 风格", "macOS 风格"],
                         identifier: "window-controls",
                         dropdownCoordinator: dropdownCoordinator
                     )
@@ -4427,6 +4428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let instanceLock: InstanceLock
     private var terminating = false
     private var buttonObservations: [NSKeyValueObservation] = []
+    private let windowButtonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     weak var mainWindow: NSWindow?
 
     override init() {
@@ -4586,16 +4588,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let window = mainWindow else { return }
         // Stop enforcing the previous style before revealing the native buttons.
         buttonObservations.removeAll()
-        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-        let buttons = types.compactMap { window.standardWindowButton($0) }
+        let buttons = windowButtonTypes.compactMap { window.standardWindowButton($0) }
         if AppRuntimePreferences.usesNativeWindowControls {
             buttons.forEach { $0.isHidden = false }
+            layoutNativeControls(in: window)
             return
         }
         buttonObservations = buttons.map { button in
             button.observe(\.isHidden, options: [.initial, .new]) { button, _ in
                 if !button.isHidden { button.isHidden = true }
             }
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow,
+              AppRuntimePreferences.usesNativeWindowControls else { return }
+        layoutNativeControls(in: window)
+    }
+
+    private func layoutNativeControls(in window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        // Center the native controls over the collapsed 62-point sidebar.
+        for (index, type) in windowButtonTypes.enumerated() {
+            guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
+            let center = parent.convert(NSPoint(x: 13 + CGFloat(index) * 18, y: window.frame.height - 16), from: nil)
+            let frame = NSRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12)
+            if button.frame != frame { button.frame = frame }
+            // Preserve AppKit's drawing coordinates so the artwork scales with the frame.
+            let bounds = NSRect(x: 0, y: 0, width: 14, height: 14)
+            if button.bounds != bounds { button.bounds = bounds }
         }
     }
 
