@@ -4030,8 +4030,8 @@ struct TableHeader: View {
             Text("操作")
                 .font(.system(size: TaskManagerStyle.tableHeaderFontSize))
                 .foregroundColor(TaskManagerStyle.muted)
-                .offset(y: -7)
                 .padding(.leading, 8)
+                .padding(.bottom, 7)
                 .frame(width: actionWidth, height: TaskManagerStyle.tableHeaderHeight, alignment: .bottomLeading)
                 .background(TaskManagerStyle.surface)
                 .overlay(alignment: .trailing) { VerticalRule() }
@@ -4079,8 +4079,8 @@ struct SortableProcessHeader: View {
 
     private var headerLabel: some View {
         headerText
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: column == .name ? .bottomLeading : .bottom)
-            .padding(.leading, column == .name ? 18 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: value == nil ? .bottomLeading : .bottom)
+            .padding(.leading, column == .name ? 18 : column == .pid ? 8 : 0)
             .padding(.bottom, 7)
             .frame(width: width, height: TaskManagerStyle.tableHeaderHeight)
             .background(isSelected ? TaskManagerStyle.selectedHeader : TaskManagerStyle.surface)
