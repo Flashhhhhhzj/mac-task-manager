@@ -54,7 +54,11 @@ build_app_bundle() {
 
     echo "🔨 正在编译 $APP_NAME ($target_arch)..."
 
-    if ! swift build -c release --arch "$target_arch" --product "$APP_NAME" ||
+    # Keep AppKit's linked SDK distinct from the macOS 13 deployment target.
+    local sdk_version
+    sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
+    if ! swift build -c release --arch "$target_arch" --product "$APP_NAME" \
+        -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$sdk_version" ||
        ! swift build -c release --arch "$target_arch" --product "$FAN_HELPER_NAME" ||
        ! swift build -c release --arch "$target_arch" --product "$SYSTEM_HELPER_NAME"; then
         cat <<EOF

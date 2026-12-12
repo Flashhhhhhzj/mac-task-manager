@@ -18,6 +18,8 @@ enum AppRuntimePreferences {
     static let alwaysOnTopKey = "AlwaysOnTop"
     static let minimizeOnUseKey = "MinimizeOnUse"
     static let hideWhenMinimizedKey = "HideWhenMinimized"
+    static let nativeWindowControlsKey = "UseNativeWindowControls"
+    static var usesNativeWindowControls: Bool { UserDefaults.standard.bool(forKey: nativeWindowControlsKey) }
     static var alwaysOnTop: Bool { UserDefaults.standard.bool(forKey: alwaysOnTopKey) }
     static var hideWhenMinimized: Bool { UserDefaults.standard.bool(forKey: hideWhenMinimizedKey) }
     static let launchAtLoginKey = "LaunchAtLoginEnabled"

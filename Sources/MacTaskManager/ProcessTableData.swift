@@ -74,15 +74,17 @@ struct ProcessMetadata {
 
 enum ProcessSortColumn: String, CaseIterable {
     case name = "名称"
+    case pid = "PID"
     case cpu = "CPU"
     case gpu = "GPU"
     case memory = "内存"
     case disk = "磁盘"
     case network = "网络"
 
-    fileprivate func value(in resources: ProcessResourceValues) -> Double {
+    fileprivate func value(for process: AppProcess, resources: ProcessResourceValues) -> Double {
         switch self {
         case .name: return 0
+        case .pid: return Double(process.pid)
         case .cpu: return resources.cpuUsage
         case .gpu: return resources.gpuUsage
         case .memory: return Double(resources.memoryUsage)
@@ -227,8 +229,8 @@ struct ProcessTableData {
         return processes.sorted {
             if groupByType && $0.isApp != $1.isApp { return $0.isApp && !$1.isApp }
             if column != .name {
-                let left = column.value(in: resourcesByPID[$0.pid] ?? .from($0))
-                let right = column.value(in: resourcesByPID[$1.pid] ?? .from($1))
+                let left = column.value(for: $0, resources: resourcesByPID[$0.pid] ?? .from($0))
+                let right = column.value(for: $1, resources: resourcesByPID[$1.pid] ?? .from($1))
                 if left != right { return sort.ascending ? left < right : left > right }
             }
             let names = $0.name.localizedStandardCompare($1.name)

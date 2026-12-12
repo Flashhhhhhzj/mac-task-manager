@@ -1259,6 +1259,12 @@ final class ContentViewState: ObservableObject {
         }
     }
     @Published var windowManagementExpanded = true
+    @Published var usesNativeWindowControls = AppRuntimePreferences.usesNativeWindowControls {
+        didSet {
+            UserDefaults.standard.set(usesNativeWindowControls, forKey: AppRuntimePreferences.nativeWindowControlsKey)
+            AppDelegate.shared?.updateWindowControls()
+        }
+    }
     @Published var alwaysOnTop = AppRuntimePreferences.alwaysOnTop {
         didSet {
             UserDefaults.standard.set(alwaysOnTop, forKey: AppRuntimePreferences.alwaysOnTopKey)
@@ -1331,6 +1337,7 @@ enum TaskManagerStyle {
     static let tableHeaderHeight: CGFloat = 64
     static let tableIconSize: CGFloat = 18
     static let tableNameWidth: CGFloat = 292
+    static let tablePIDWidth: CGFloat = 80
     static let tableMetricWidth: CGFloat = 91
     static let contentWidth: CGFloat = 1097
     static let contentHeight: CGFloat = 726
@@ -1606,13 +1613,15 @@ struct TaskManagerTitleBar: View {
                 HStack(spacing: 28) {
                     AppLogoImage()
                         .frame(width: 24, height: 24)
+                        .offset(x: state.usesNativeWindowControls ? -3 : 0,
+                                y: state.usesNativeWindowControls ? 11 : 0)
 
                     Text("任务管理器")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundColor(TaskManagerStyle.text)
                 }
-                .frame(width: 272, alignment: .leading)
                 .padding(.leading, 22)
+                .frame(width: 294, alignment: .leading)
 
                 if state.selectedPage.searchable {
                     HStack(spacing: 12) {
@@ -1644,24 +1653,9 @@ struct TaskManagerTitleBar: View {
 
                 Spacer()
 
-                HStack(spacing: 0) {
-                    WindowControlButton(icon: "minus") {
-                        AppDelegate.shared?.minimizeMainWindow()
-                    }
-                    WindowControlButton(icon: "square") {
-                        NSApp.keyWindow?.zoom(nil)
-                    }
-                    WindowControlButton(icon: "xmark", isClose: true) {
-                        if let appDelegate = AppDelegate.shared {
-                            appDelegate.closeOrHideMainWindow()
-                        } else if AppRuntimePreferences.keepsRunningAfterWindowClose {
-                            (NSApp.keyWindow ?? NSApp.windows.first(where: { !($0 is NSPanel) }))?.orderOut(nil)
-                        } else {
-                            NSApp.terminate(nil)
-                        }
-                    }
+                if !state.usesNativeWindowControls {
+                    windowsControls
                 }
-                .frame(height: 64, alignment: .top)
             }
             .frame(height: 64)
             .background(TaskManagerStyle.chrome)
@@ -1673,6 +1667,27 @@ struct TaskManagerTitleBar: View {
         .onReceive(NotificationCenter.default.publisher(for: .taskManagerClearSearchFocus)) { _ in
             searchFocused = false
         }
+    }
+
+    private var windowsControls: some View {
+        HStack(spacing: 0) {
+            WindowControlButton(icon: "minus") {
+                AppDelegate.shared?.minimizeMainWindow()
+            }
+            WindowControlButton(icon: "square") {
+                NSApp.keyWindow?.zoom(nil)
+            }
+            WindowControlButton(icon: "xmark", isClose: true) {
+                if let appDelegate = AppDelegate.shared {
+                    appDelegate.closeOrHideMainWindow()
+                } else if AppRuntimePreferences.keepsRunningAfterWindowClose {
+                    (NSApp.keyWindow ?? NSApp.windows.first(where: { !($0 is NSPanel) }))?.orderOut(nil)
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+        .frame(height: 64, alignment: .top)
     }
 }
 
@@ -2204,7 +2219,7 @@ struct RunningApplicationsPopover: View {
     static let headerHeight: CGFloat = 36
 
     @ObservedObject var monitor: SystemMonitor
-    @StateObject private var popoverState = RunningApplicationsPopoverState()
+    @ObservedObject var popoverState: RunningApplicationsPopoverState
     @State private var terminationError: String?
     @AppStorage(AppTheme.preferenceKey) private var appTheme = AppTheme.system.rawValue
 
@@ -2266,22 +2281,30 @@ struct RunningApplicationsPopover: View {
         }
         .frame(width: Self.width, height: popoverHeight)
         .background(TaskManagerStyle.chrome)
+        .contentShape(Rectangle())
+        .onTapGesture { popoverState.selectedPID = nil }
         .preferredColorScheme(selectedAppTheme.preferredColorScheme)
         .onAppear {
             if AppRuntimePreferences.updateSpeed != "已暂停" { monitor.updateData() }
-            if let selectedPID = popoverState.selectedPID, !appRows.contains(where: { $0.id == selectedPID }) {
-                popoverState.selectedPID = nil
-            }
+        }
+        .onChange(of: appRows.contains { $0.id == popoverState.selectedPID }) { exists in
+            if !exists { popoverState.selectedPID = nil }
         }
     }
 
     private var columnHeader: some View {
         HStack(spacing: 0) {
-            Text("名称")
-                .font(.system(size: 14))
-                .foregroundColor(TaskManagerStyle.muted)
-                .padding(.leading, 12)
-                .frame(width: nameWidth, height: Self.headerHeight, alignment: .leading)
+            HStack(spacing: 12) {
+                Text("名称")
+                if let pid = popoverState.selectedPID {
+                    Text("PID " + String(pid))
+                        .monospacedDigit()
+                }
+            }
+            .font(.system(size: 14))
+            .foregroundColor(TaskManagerStyle.muted)
+            .padding(.leading, 12)
+            .frame(width: nameWidth, height: Self.headerHeight, alignment: .leading)
             Button {
                 AppDelegate.shared?.showMainWindow()
             } label: {
@@ -2374,14 +2397,11 @@ struct RunningApplicationsPopover: View {
             }
 
             resourceText(formatMemory(row.resources.memoryUsage), width: memoryWidth, intensity: memoryIntensity(row.resources.memoryUsage))
-                .background(selected ? TaskManagerStyle.selectedSidebar : Color.clear)
             resourceText(formatCPU(row.resources.cpuUsage), width: cpuWidth, intensity: row.resources.cpuUsage / 12)
-                .background(selected ? TaskManagerStyle.selectedSidebar : Color.clear)
         }
         .contentShape(Rectangle())
-        .onTapGesture {
-            popoverState.selectedPID = process.pid
-        }
+        .onTapGesture { popoverState.selectedPID = selected ? nil : process.pid }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func sortHeader(_ column: ProcessSortColumn, width: CGFloat) -> some View {
@@ -3306,6 +3326,24 @@ struct SettingsPage: View {
                 .zIndex(dropdownCoordinator.expandedIdentifier == "app-theme" ? 10 : 0)
 
                 SettingsOptionRow(
+                    icon: "macwindow",
+                    title: "窗口按钮样式",
+                    subtitle: "Windows 风格位于右上角，macOS 风格位于左上角"
+                ) {
+                    SettingsDropdown(
+                        selection: Binding(
+                            get: { state.usesNativeWindowControls ? "macOS 风格" : "Windows 风格" },
+                            set: { state.usesNativeWindowControls = $0 == "macOS 风格" }
+                        ),
+                        options: ["Windows 风格", "macOS 风格"],
+                        identifier: "window-controls",
+                        dropdownCoordinator: dropdownCoordinator
+                    )
+                }
+                .padding(.bottom, 12)
+                .zIndex(dropdownCoordinator.expandedIdentifier == "window-controls" ? 10 : 0)
+
+                SettingsOptionRow(
                     icon: "list.bullet",
                     title: "菜单栏列表紧凑模式",
                     subtitle: "减小菜单栏弹窗的行高，一屏显示更多应用"
@@ -3854,8 +3892,8 @@ struct TaskManagerProcessTable: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var state: ContentViewState
 
-    let nameWidth: CGFloat = TaskManagerStyle.tableNameWidth
-    let actionWidth: CGFloat = 150
+    var nameWidth: CGFloat { state.sidebarExpanded ? 252 : TaskManagerStyle.tableNameWidth }
+    var actionWidth: CGFloat { state.sidebarExpanded ? 110 : 150 }
     let metricWidth: CGFloat = TaskManagerStyle.tableMetricWidth
 
     var memoryPercent: Double {
@@ -3910,7 +3948,7 @@ struct TaskManagerProcessTable: View {
                     }
                 }
                 .padding(.bottom, 20)
-                .frame(width: nameWidth + actionWidth + metricWidth * 5, alignment: .leading)
+                .frame(width: nameWidth + TaskManagerStyle.tablePIDWidth + actionWidth + metricWidth * 5, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -4019,12 +4057,13 @@ struct TableHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             column(.name, width: nameWidth)
+            column(.pid, width: TaskManagerStyle.tablePIDWidth)
 
             Text("操作")
                 .font(.system(size: TaskManagerStyle.tableHeaderFontSize))
                 .foregroundColor(TaskManagerStyle.muted)
-                .offset(y: -7)
                 .padding(.leading, 8)
+                .padding(.bottom, 7)
                 .frame(width: actionWidth, height: TaskManagerStyle.tableHeaderHeight, alignment: .bottomLeading)
                 .background(TaskManagerStyle.surface)
                 .overlay(alignment: .trailing) { VerticalRule() }
@@ -4072,8 +4111,8 @@ struct SortableProcessHeader: View {
 
     private var headerLabel: some View {
         headerText
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: column == .name ? .bottomLeading : .bottom)
-            .padding(.leading, column == .name ? 18 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: value == nil ? .bottomLeading : .bottom)
+            .padding(.leading, column == .name ? 18 : column == .pid ? 8 : 0)
             .padding(.bottom, 7)
             .frame(width: width, height: TaskManagerStyle.tableHeaderHeight)
             .background(isSelected ? TaskManagerStyle.selectedHeader : TaskManagerStyle.surface)
@@ -4122,6 +4161,10 @@ struct ProcessGroupHeader: View {
                 .overlay(alignment: .trailing) {
                     VerticalRule()
                 }
+
+            TaskManagerStyle.surface
+                .frame(width: TaskManagerStyle.tablePIDWidth, height: 48)
+                .overlay(alignment: .trailing) { VerticalRule() }
 
             TaskManagerStyle.surface
                 .frame(width: actionWidth, height: 48)
@@ -4217,6 +4260,13 @@ struct ProcessTableRow: View, Equatable {
             .overlay(alignment: .trailing) {
                 VerticalRule()
             }
+
+            Text(String(process.pid))
+                .font(.system(size: TaskManagerStyle.tableBodyFontSize).monospacedDigit())
+                .foregroundColor(TaskManagerStyle.text)
+                .frame(width: TaskManagerStyle.tablePIDWidth, height: TaskManagerStyle.tableRowHeight)
+                .background(hovering && !selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
+                .overlay(alignment: .trailing) { VerticalRule() }
 
             KillProcessButton(title: terminationMode.rawValue, action: onKillProcess)
                 .frame(width: actionWidth, height: TaskManagerStyle.tableRowHeight)
@@ -4379,6 +4429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let instanceLock: InstanceLock
     private var terminating = false
     private var buttonObservations: [NSKeyValueObservation] = []
+    private let windowButtonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     weak var mainWindow: NSWindow?
 
     override init() {
@@ -4482,7 +4533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 mainWindow = window
                 window.delegate = self
             }
-            hideStandardButtons(in: window)
+            updateWindowControls()
             if window.isMiniaturized {
                 window.deminiaturize(nil)
             }
@@ -4531,16 +4582,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // AppKit can restore the title bar controls when a window returns to the foreground.
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }
-        hideStandardButtons(in: window)
+        updateWindowControls()
     }
 
-    private func hideStandardButtons(in window: NSWindow) {
-        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-        let buttons = types.compactMap { window.standardWindowButton($0) }
+    func updateWindowControls() {
+        guard let window = mainWindow else { return }
+        // Stop enforcing the previous style before revealing the native buttons.
+        buttonObservations.removeAll()
+        let buttons = windowButtonTypes.compactMap { window.standardWindowButton($0) }
+        if AppRuntimePreferences.usesNativeWindowControls {
+            buttons.forEach { $0.isHidden = false }
+            layoutNativeControls(in: window)
+            return
+        }
         buttonObservations = buttons.map { button in
             button.observe(\.isHidden, options: [.initial, .new]) { button, _ in
                 if !button.isHidden { button.isHidden = true }
             }
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow,
+              AppRuntimePreferences.usesNativeWindowControls else { return }
+        layoutNativeControls(in: window)
+    }
+
+    private func layoutNativeControls(in window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        // Center the native controls over the collapsed 62-point sidebar.
+        for (index, type) in windowButtonTypes.enumerated() {
+            guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
+            let center = parent.convert(NSPoint(x: 31 + CGFloat(index - 1) * 16, y: window.frame.height - 16), from: nil)
+            let frame = NSRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12)
+            if button.frame != frame { button.frame = frame }
+            // Preserve AppKit's drawing coordinates so the artwork scales with the frame.
+            let bounds = NSRect(x: 0, y: 0, width: 14, height: 14)
+            if button.bounds != bounds { button.bounds = bounds }
         }
     }
 
@@ -4569,7 +4647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.contentViewController?.view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
             window.contentViewController?.view.layer?.cornerRadius = 0
             window.contentViewController?.view.layer?.masksToBounds = false
-            hideStandardButtons(in: window)
+            updateWindowControls()
             window.minSize = NSSize(
                 width: TaskManagerStyle.minContentWidth + TaskManagerStyle.shadowMargin * 2,
                 height: TaskManagerStyle.minContentHeight + TaskManagerStyle.shadowMargin * 2

@@ -18,7 +18,8 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
 
     private var updater: SPUUpdater?
     private var sessionObservation: NSKeyValueObservation?
-    private var cancellation: (() -> Void)?
+    @Published private var cancellation: (() -> Void)?
+    private var cancelledByUser = false
     private var installationReply: ((SPUUserUpdateChoice) -> Void)?
     private var confirmation: NSAlert?
     private var receivedBytes: UInt64 = 0
@@ -37,17 +38,11 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
             try updater.start()
             automaticChecks = updater.automaticallyChecksForUpdates
             lastChecked = updater.lastUpdateCheckDate
-            canCheck = updater.canCheckForUpdates
-            sessionObservation = updater.observe(\.sessionInProgress, options: [.new]) { [weak self] _, change in
-                let started = change.newValue == true
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.refreshSessionState()
-                    if started && self.updater?.sessionInProgress == true && self.phase == .idle {
-                        self.phase = .checking
-                        self.status = "正在检查更新…"
-                    }
-                }
+            refreshSessionState()
+            // Sparkle also opens short sessions just to schedule its next check.
+            // Those sessions must not overwrite the result of a completed check.
+            sessionObservation = updater.observe(\.sessionInProgress) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.refreshSessionState() }
             }
         } catch {
             status = "更新服务无法启动：\(error.localizedDescription)"
@@ -60,15 +55,22 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
     }
 
     func checkForUpdates() {
-        guard let updater, updater.canCheckForUpdates, !updater.sessionInProgress else { return }
+        guard phase == .idle, let updater, updater.canCheckForUpdates, !updater.sessionInProgress else { return }
+        updater.checkForUpdates()
+    }
+
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        cancelledByUser = false
+        canCheck = false
         phase = .checking
         status = "正在检查更新…"
         availableVersion = nil
         releaseURL = nil
-        updater.checkForUpdates()
     }
 
     func cancel() {
+        guard canCancel else { return }
+        cancelledByUser = true
         status = "已取消更新，可随时重新检查"
         cancelCurrentUpdate()
     }
@@ -103,7 +105,7 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
 
     func prepareForTermination(completion: @escaping () -> Void) {
         guard !installationApproved,
-              updater?.sessionInProgress == true || installationReply != nil else {
+              (phase != .idle && updater?.sessionInProgress == true) || installationReply != nil else {
             completion()
             return
         }
@@ -138,7 +140,7 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
 
     private func refreshSessionState() {
         guard let updater else { return }
-        canCheck = updater.canCheckForUpdates && !updater.sessionInProgress
+        canCheck = phase == .idle && updater.canCheckForUpdates && !updater.sessionInProgress
     }
 
     func feedURLString(for updater: SPUUpdater) -> String? {
@@ -184,19 +186,22 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate updateItem: SUAppcastItem) -> Bool { false }
 
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
-        let reason = (error as NSError).userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber
-        if reason?.intValue == Int(SPUNoUpdateFoundReason.onLatestVersion.rawValue) {
-            status = "当前已是最新正式版"
-        } else if reason?.intValue == Int(SPUNoUpdateFoundReason.onNewerThanLatestVersion.rawValue) {
-            status = "当前版本已高于最新正式版"
-        } else {
-            status = error.localizedDescription
-        }
+        if !cancelledByUser { status = noUpdateMessage(for: error) }
         acknowledgement()
     }
 
+    private func noUpdateMessage(for error: Error) -> String {
+        let reason = (error as NSError).userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber
+        if reason?.intValue == Int(SPUNoUpdateFoundReason.onLatestVersion.rawValue) {
+            return "当前已是最新正式版"
+        } else if reason?.intValue == Int(SPUNoUpdateFoundReason.onNewerThanLatestVersion.rawValue) {
+            return "当前版本已高于最新正式版"
+        }
+        return error.localizedDescription
+    }
+
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
-        status = "更新失败：\(error.localizedDescription)"
+        if !cancelledByUser { status = "更新失败：\(error.localizedDescription)" }
         acknowledgement()
     }
 
@@ -263,11 +268,15 @@ final class AppUpdateController: NSObject, ObservableObject, SPUUserDriver, SPUU
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         lastChecked = updater.lastUpdateCheckDate
-        if let error, (error as NSError).code != Int(SUError.noUpdateError.rawValue) {
-            status = "更新未完成：\(error.localizedDescription)"
-        } else if (error as NSError?)?.code == Int(SUError.noUpdateError.rawValue), phase == .checking {
-            status = "当前没有可安装的正式版更新"
+        if cancelledByUser {
+            status = "已取消更新，可随时重新检查"
+        } else if let error {
+            status = (error as NSError).code == Int(SUError.noUpdateError.rawValue)
+                ? noUpdateMessage(for: error) : "更新未完成：\(error.localizedDescription)"
+        } else if phase == .checking && availableVersion == nil {
+            status = "检查已完成"
         }
+        cancellation = nil
         phase = .idle
         refreshSessionState()
         finishPendingTermination()

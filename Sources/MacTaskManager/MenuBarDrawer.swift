@@ -44,6 +44,7 @@ private struct MenuBarDrawerOutline: Shape {
 
 private struct MenuBarDrawerSurface: View {
     let monitor: SystemMonitor
+    let popoverState = RunningApplicationsPopoverState()
     let arrowX: CGFloat
     let bodyHeight: CGFloat
     @AppStorage(AppTheme.preferenceKey) private var appTheme = AppTheme.system.rawValue
@@ -51,7 +52,8 @@ private struct MenuBarDrawerSurface: View {
     var body: some View {
         VStack(spacing: 0) {
             TaskManagerStyle.headerCell.frame(height: MenuBarDrawerLayout.arrowHeight)
-            RunningApplicationsPopover(monitor: monitor, popoverHeight: bodyHeight)
+                .onTapGesture { popoverState.selectedPID = nil }
+            RunningApplicationsPopover(monitor: monitor, popoverState: popoverState, popoverHeight: bodyHeight)
         }
         .clipShape(MenuBarDrawerOutline(arrowX: arrowX))
         .shadow(color: .black.opacity(0.24), radius: 12, x: 0, y: 4)
@@ -196,6 +198,8 @@ final class MenuBarStatusController: NSObject {
 
     private func slideDrawer(opening: Bool) {
         guard let layer = slidingView.layer else { return }
+        // The panel reuses the hosting view, so onAppear need not run again.
+        if opening { surface.rootView.popoverState.selectedPID = nil }
         let start = animationID == nil ? layer.transform : (layer.presentation()?.transform ?? layer.transform)
         let target = opening ? CATransform3DIdentity : hiddenTransform
         let token = UUID()
