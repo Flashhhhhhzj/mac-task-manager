@@ -35,6 +35,8 @@ struct AppUpdateSettings: View {
                     } else if updates.canCancel {
                         Button("取消") { updates.cancel() }
                             .buttonStyle(.bordered)
+                    } else if updates.phase == .checking {
+                        ProgressView().controlSize(.small)
                     } else {
                         Button(updates.phase == .idle ? "检查更新" : "正在更新…") { updates.checkForUpdates() }
                             .buttonStyle(FanPrimaryButtonStyle())
