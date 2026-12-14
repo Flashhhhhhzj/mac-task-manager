@@ -1199,6 +1199,19 @@ final class ContentViewState: ObservableObject {
     @Published var efficiencyPIDs: Set<Int32> = []
     @Published var frozenProcessOrder: [Int32]?
     @Published var processSort = ProcessSort()
+    @Published var processHighlight = ProcessHighlight.current {
+        didSet { UserDefaults.standard.set(processHighlight.rawValue, forKey: AppRuntimePreferences.processHighlightKey) }
+    }
+    @Published var menuBarMetricsExpanded = false
+    @Published var showProcessPID = AppRuntimePreferences.showsProcessPID {
+        didSet {
+            UserDefaults.standard.set(showProcessPID, forKey: AppRuntimePreferences.showProcessPIDKey)
+            if !showProcessPID && processSort.column == .pid {
+                frozenProcessOrder = nil
+                processSort = ProcessSort()
+            }
+        }
+    }
     @Published var groupProcessesByType = true
     @Published var expandedProcessIDs: Set<Int32> = []
     @Published var selectedPerformanceIndex = 0
@@ -2223,18 +2236,18 @@ struct RunningApplicationsPopover: View {
     @State private var terminationError: String?
     @AppStorage(AppTheme.preferenceKey) private var appTheme = AppTheme.system.rawValue
 
-    static let width: CGFloat = 426
+    static var width: CGFloat { MenuBarMetric.popoverWidth(for: MenuBarMetric.current) }
     @State private var sort = ProcessSort()
     var popoverHeight: CGFloat = 480
     private let actionWidth: CGFloat = 42
-    private let memoryWidth: CGFloat = 100
-    private let cpuWidth: CGFloat = 88
+    @AppStorage(AppRuntimePreferences.menuBarMetricsKey) private var metricsRawValue = MenuBarMetric.defaultRawValue
     @AppStorage(AppRuntimePreferences.compactMenuBarListKey) private var compactMenuBarList = false
 
     private var rowHeight: CGFloat { compactMenuBarList ? 32 : 42 }
-    private var nameWidth: CGFloat {
-        Self.width - actionWidth - memoryWidth - cpuWidth
-    }
+    private let nameWidth: CGFloat = 196
+    private var metrics: [MenuBarMetric] { MenuBarMetric.selected(from: metricsRawValue) }
+    private var contentWidth: CGFloat { MenuBarMetric.popoverWidth(for: metrics) }
+    private var visibleSort: ProcessSort { MenuBarMetric.visibleSort(sort, metrics: metrics) }
 
     private var selectedAppTheme: AppTheme {
         AppTheme(rawValue: appTheme) ?? .system
@@ -2246,7 +2259,7 @@ struct RunningApplicationsPopover: View {
             searchText: "",
             frozenProcessOrder: nil,
             expandedProcessIDs: [],
-            sort: sort
+            sort: visibleSort
         ).appProcessRows
 
         return VStack(spacing: 0) {
@@ -2264,7 +2277,7 @@ struct RunningApplicationsPopover: View {
                 }
                 .padding(.bottom, 10)
                 .background(OverlayAutoHidingScroller())
-                .frame(width: Self.width, alignment: .leading)
+                .frame(width: contentWidth, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(TaskManagerStyle.surface)
@@ -2279,7 +2292,7 @@ struct RunningApplicationsPopover: View {
                 .background(TaskManagerStyle.headerCell)
             }
         }
-        .frame(width: Self.width, height: popoverHeight)
+        .frame(width: contentWidth, height: popoverHeight)
         .background(TaskManagerStyle.chrome)
         .contentShape(Rectangle())
         .onTapGesture { popoverState.selectedPID = nil }
@@ -2290,6 +2303,7 @@ struct RunningApplicationsPopover: View {
         .onChange(of: appRows.contains { $0.id == popoverState.selectedPID }) { exists in
             if !exists { popoverState.selectedPID = nil }
         }
+        .onChange(of: metricsRawValue) { _ in sort = visibleSort }
     }
 
     private var columnHeader: some View {
@@ -2320,11 +2334,12 @@ struct RunningApplicationsPopover: View {
             .overlay(alignment: .trailing) {
                 VerticalRule()
             }
-            sortHeader(.memory, width: memoryWidth)
-                .overlay(alignment: .trailing) { VerticalRule() }
-            sortHeader(.cpu, width: cpuWidth)
+            ForEach(metrics) { metric in
+                sortHeader(metric.column, width: metric.width)
+                    .overlay(alignment: .trailing) { VerticalRule() }
+            }
         }
-        .frame(width: Self.width, alignment: .leading)
+        .frame(width: contentWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(TaskManagerStyle.headerCell)
         .overlay(alignment: .bottom) {
@@ -2396,8 +2411,9 @@ struct RunningApplicationsPopover: View {
                 VerticalRule()
             }
 
-            resourceText(formatMemory(row.resources.memoryUsage), width: memoryWidth, intensity: memoryIntensity(row.resources.memoryUsage))
-            resourceText(formatCPU(row.resources.cpuUsage), width: cpuWidth, intensity: row.resources.cpuUsage / 12)
+            ForEach(metrics) { metric in
+                resourceText(metric.text(for: row.resources), width: metric.width, intensity: metric.intensity(for: row.resources))
+            }
         }
         .contentShape(Rectangle())
         .onTapGesture { popoverState.selectedPID = selected ? nil : process.pid }
@@ -2406,13 +2422,14 @@ struct RunningApplicationsPopover: View {
 
     private func sortHeader(_ column: ProcessSortColumn, width: CGFloat) -> some View {
         Button {
+            sort = visibleSort
             sort.select(column)
         } label: {
             HStack(spacing: 5) {
                 Text(column.rawValue)
                     .font(.system(size: 14))
-                if sort.column == column {
-                    Image(systemName: sort.arrowSymbol)
+                if visibleSort.column == column {
+                    Image(systemName: visibleSort.arrowSymbol)
                         .font(.system(size: 10, weight: .medium))
                         .accessibilityHidden(true)
                 }
@@ -2422,7 +2439,7 @@ struct RunningApplicationsPopover: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(sort.column == column ? sort.directionLabel : "未排序")
+        .accessibilityValue(visibleSort.column == column ? visibleSort.directionLabel : "未排序")
         .help("按\(column.rawValue)占用排序")
     }
 
@@ -2447,10 +2464,6 @@ struct RunningApplicationsPopover: View {
     private func resourceColor(_ intensity: Double) -> Color {
         let amount = min(max(intensity, 0), 1)
         return amount > 0.72 ? TaskManagerStyle.resourceHot : TaskManagerStyle.resource
-    }
-
-    private func memoryIntensity(_ bytes: UInt64) -> Double {
-        min(Double(bytes) / 1_048_576 / 900, 1)
     }
 
 }
@@ -3298,7 +3311,13 @@ struct SettingsPage: View {
     @ObservedObject var fanControl: FanControlModel
     @ObservedObject var monitoringLogs: MonitoringLogRecorder
     @AppStorage(AppRuntimePreferences.compactMenuBarListKey) private var compactMenuBarList = false
+    @AppStorage(AppRuntimePreferences.menuBarMetricsKey) private var menuBarMetricsRawValue = MenuBarMetric.defaultRawValue
     @StateObject private var dropdownCoordinator = SettingsDropdownCoordinator()
+
+    private var menuBarMetricsSummary: String {
+        let metrics = MenuBarMetric.selected(from: menuBarMetricsRawValue)
+        return metrics.isEmpty ? "不显示资源指标；点击展开选择" : "已显示：" + metrics.map(\.title).joined(separator: "、") + "；可多选"
+    }
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: true) {
@@ -3326,6 +3345,24 @@ struct SettingsPage: View {
                 .zIndex(dropdownCoordinator.expandedIdentifier == "app-theme" ? 10 : 0)
 
                 SettingsOptionRow(
+                    icon: "highlighter",
+                    title: "自定义高亮",
+                    subtitle: "选择进程选中行的高亮颜色"
+                ) {
+                    SettingsDropdown(
+                        selection: Binding(
+                            get: { state.processHighlight.rawValue },
+                            set: { state.processHighlight = ProcessHighlight(rawValue: $0) ?? .none }
+                        ),
+                        options: ProcessHighlight.allCases.map(\.rawValue),
+                        identifier: "process-highlight",
+                        dropdownCoordinator: dropdownCoordinator
+                    )
+                }
+                .padding(.bottom, 12)
+                .zIndex(dropdownCoordinator.expandedIdentifier == "process-highlight" ? 10 : 0)
+
+                SettingsOptionRow(
                     icon: "macwindow",
                     title: "窗口按钮样式",
                     subtitle: "Windows 风格位于右上角，macOS 风格位于左上角"
@@ -3342,6 +3379,46 @@ struct SettingsPage: View {
                 }
                 .padding(.bottom, 12)
                 .zIndex(dropdownCoordinator.expandedIdentifier == "window-controls" ? 10 : 0)
+
+                SettingsOptionRow(
+                    icon: "number",
+                    title: "显示进程 PID 列",
+                    subtitle: "在进程页面显示进程 ID（PID）并支持排序"
+                ) {
+                    SettingsDropdown(
+                        selection: Binding(
+                            get: { state.showProcessPID ? "开启" : "关闭" },
+                            set: { state.showProcessPID = $0 == "开启" }
+                        ),
+                        options: ["开启", "关闭"],
+                        identifier: "show-process-pid",
+                        dropdownCoordinator: dropdownCoordinator
+                    )
+                }
+                .padding(.bottom, 12)
+                .zIndex(dropdownCoordinator.expandedIdentifier == "show-process-pid" ? 10 : 0)
+
+                SettingsExpandableCard(
+                    icon: "chart.bar.xaxis",
+                    title: "菜单栏弹窗指标",
+                    subtitle: menuBarMetricsSummary,
+                    expanded: $state.menuBarMetricsExpanded
+                ) {
+                    VStack(spacing: 0) {
+                        ForEach(MenuBarMetric.allCases) { metric in
+                            SettingsCheckRow(
+                                title: metric.title,
+                                isOn: Binding(
+                                    get: { MenuBarMetric.selected(from: menuBarMetricsRawValue).contains(metric) },
+                                    set: { menuBarMetricsRawValue = MenuBarMetric.toggling(metric, in: menuBarMetricsRawValue, enabled: $0) }
+                                ),
+                                showsDivider: metric != MenuBarMetric.allCases.last
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 30)
+                }
+                .padding(.bottom, 12)
 
                 SettingsOptionRow(
                     icon: "list.bullet",
@@ -3892,8 +3969,9 @@ struct TaskManagerProcessTable: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var state: ContentViewState
 
-    var nameWidth: CGFloat { state.sidebarExpanded ? 252 : TaskManagerStyle.tableNameWidth }
-    var actionWidth: CGFloat { state.sidebarExpanded ? 110 : 150 }
+    var nameWidth: CGFloat { state.showProcessPID && state.sidebarExpanded ? 252 : TaskManagerStyle.tableNameWidth }
+    var actionWidth: CGFloat { state.showProcessPID && state.sidebarExpanded ? 110 : 150 }
+    var pidWidth: CGFloat { state.showProcessPID ? TaskManagerStyle.tablePIDWidth : 0 }
     let metricWidth: CGFloat = TaskManagerStyle.tableMetricWidth
 
     var memoryPercent: Double {
@@ -3919,6 +3997,7 @@ struct TaskManagerProcessTable: View {
 
         VStack(alignment: .leading, spacing: 0) {
             TableHeader(
+                showProcessPID: state.showProcessPID,
                 nameWidth: nameWidth,
                 actionWidth: actionWidth,
                 metricWidth: metricWidth,
@@ -3934,12 +4013,12 @@ struct TaskManagerProcessTable: View {
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(spacing: 0) {
                     if state.groupProcessesByType {
-                        ProcessGroupHeader(title: "应用", count: tableData.appRootProcesses.count, nameWidth: nameWidth, actionWidth: actionWidth, metricWidth: metricWidth)
+                        ProcessGroupHeader(title: "应用", count: tableData.appRootProcesses.count, showProcessPID: state.showProcessPID, nameWidth: nameWidth, actionWidth: actionWidth, metricWidth: metricWidth)
                             .help("macOS 标记的普通应用，以及独立运行的菜单栏应用。隐藏或最小化的应用仍在此组；括号内为分组数。")
 
                         processRows(tableData.appProcessRows)
 
-                        ProcessGroupHeader(title: "后台进程", count: tableData.backgroundRootProcesses.count, nameWidth: nameWidth, actionWidth: actionWidth, metricWidth: metricWidth)
+                        ProcessGroupHeader(title: "后台进程", count: tableData.backgroundRootProcesses.count, showProcessPID: state.showProcessPID, nameWidth: nameWidth, actionWidth: actionWidth, metricWidth: metricWidth)
                             .help("系统服务、辅助进程、扩展与 Widget。应用的子进程在对应应用下展开查看；括号内为分组数。")
 
                         processRows(tableData.backgroundProcessRows)
@@ -3948,7 +4027,7 @@ struct TaskManagerProcessTable: View {
                     }
                 }
                 .padding(.bottom, 20)
-                .frame(width: nameWidth + TaskManagerStyle.tablePIDWidth + actionWidth + metricWidth * 5, alignment: .leading)
+                .frame(width: nameWidth + pidWidth + actionWidth + metricWidth * 5, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -3977,6 +4056,8 @@ struct TaskManagerProcessTable: View {
         ProcessTableRows(
             rows: rows,
             selection: state.processSelection,
+            showProcessPID: state.showProcessPID,
+            highlight: state.processHighlight,
             nameWidth: nameWidth,
             actionWidth: actionWidth,
             metricWidth: metricWidth,
@@ -4006,6 +4087,8 @@ struct TaskManagerProcessTable: View {
 private struct ProcessTableRows: View {
     let rows: [ProcessTreeRow]
     @ObservedObject var selection: ProcessSelectionState
+    let showProcessPID: Bool
+    let highlight: ProcessHighlight
     let nameWidth: CGFloat
     let actionWidth: CGFloat
     let metricWidth: CGFloat
@@ -4022,6 +4105,8 @@ private struct ProcessTableRows: View {
                 childCount: row.childCount,
                 isExpanded: row.isExpanded,
                 selected: selection.selected == row.process.selectionKey,
+                showProcessPID: showProcessPID,
+                highlight: highlight,
                 nameWidth: nameWidth,
                 actionWidth: actionWidth,
                 metricWidth: metricWidth,
@@ -4043,6 +4128,7 @@ private struct ProcessTableRows: View {
 }
 
 struct TableHeader: View {
+    let showProcessPID: Bool
     let nameWidth: CGFloat
     let actionWidth: CGFloat
     let metricWidth: CGFloat
@@ -4057,7 +4143,9 @@ struct TableHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             column(.name, width: nameWidth)
-            column(.pid, width: TaskManagerStyle.tablePIDWidth)
+            if showProcessPID {
+                column(.pid, width: TaskManagerStyle.tablePIDWidth)
+            }
 
             Text("操作")
                 .font(.system(size: TaskManagerStyle.tableHeaderFontSize))
@@ -4147,6 +4235,7 @@ struct SortableProcessHeader: View {
 struct ProcessGroupHeader: View {
     let title: String
     let count: Int
+    let showProcessPID: Bool
     let nameWidth: CGFloat
     let actionWidth: CGFloat
     let metricWidth: CGFloat
@@ -4162,9 +4251,11 @@ struct ProcessGroupHeader: View {
                     VerticalRule()
                 }
 
-            TaskManagerStyle.surface
-                .frame(width: TaskManagerStyle.tablePIDWidth, height: 48)
-                .overlay(alignment: .trailing) { VerticalRule() }
+            if showProcessPID {
+                TaskManagerStyle.surface
+                    .frame(width: TaskManagerStyle.tablePIDWidth, height: 48)
+                    .overlay(alignment: .trailing) { VerticalRule() }
+            }
 
             TaskManagerStyle.surface
                 .frame(width: actionWidth, height: 48)
@@ -4191,6 +4282,8 @@ struct ProcessTableRow: View, Equatable {
     let childCount: Int
     let isExpanded: Bool
     let selected: Bool
+    let showProcessPID: Bool
+    let highlight: ProcessHighlight
     let nameWidth: CGFloat
     let actionWidth: CGFloat
     let metricWidth: CGFloat
@@ -4212,6 +4305,8 @@ struct ProcessTableRow: View, Equatable {
             && lhs.childCount == rhs.childCount
             && lhs.isExpanded == rhs.isExpanded
             && lhs.selected == rhs.selected
+            && lhs.showProcessPID == rhs.showProcessPID
+            && lhs.highlight == rhs.highlight
             && lhs.nameWidth == rhs.nameWidth
             && lhs.actionWidth == rhs.actionWidth
             && lhs.metricWidth == rhs.metricWidth
@@ -4261,12 +4356,14 @@ struct ProcessTableRow: View, Equatable {
                 VerticalRule()
             }
 
-            Text(String(process.pid))
-                .font(.system(size: TaskManagerStyle.tableBodyFontSize).monospacedDigit())
-                .foregroundColor(TaskManagerStyle.text)
-                .frame(width: TaskManagerStyle.tablePIDWidth, height: TaskManagerStyle.tableRowHeight)
-                .background(hovering && !selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
-                .overlay(alignment: .trailing) { VerticalRule() }
+            if showProcessPID {
+                Text(String(process.pid))
+                    .font(.system(size: TaskManagerStyle.tableBodyFontSize).monospacedDigit())
+                    .foregroundColor(TaskManagerStyle.text)
+                    .frame(width: TaskManagerStyle.tablePIDWidth, height: TaskManagerStyle.tableRowHeight)
+                    .background(hovering && !selected ? TaskManagerStyle.selectedRow : TaskManagerStyle.surface)
+                    .overlay(alignment: .trailing) { VerticalRule() }
+            }
 
             KillProcessButton(title: terminationMode.rawValue, action: onKillProcess)
                 .frame(width: actionWidth, height: TaskManagerStyle.tableRowHeight)
@@ -4285,10 +4382,10 @@ struct ProcessTableRow: View, Equatable {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .overlay(alignment: .leading) {
-            if selected {
-                TaskManagerStyle.accent.opacity(0.12)
+            if selected, let color = highlight.color {
+                color.opacity(0.12)
                     .overlay(alignment: .leading) {
-                        TaskManagerStyle.accent.frame(width: 3)
+                        color.frame(width: 3)
                     }
                     .allowsHitTesting(false)
             }
