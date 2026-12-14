@@ -3,7 +3,7 @@ import SwiftUI
 import QuartzCore
 
 private enum MenuBarDrawerLayout {
-    static let width = RunningApplicationsPopover.width
+    static var width: CGFloat { RunningApplicationsPopover.width }
     static let height: CGFloat = 480
     static let arrowHeight: CGFloat = 10
     static let sidePadding: CGFloat = 24
@@ -44,7 +44,7 @@ private struct MenuBarDrawerOutline: Shape {
 
 private struct MenuBarDrawerSurface: View {
     let monitor: SystemMonitor
-    let popoverState = RunningApplicationsPopoverState()
+    let popoverState: RunningApplicationsPopoverState
     let arrowX: CGFloat
     let bodyHeight: CGFloat
     @AppStorage(AppTheme.preferenceKey) private var appTheme = AppTheme.system.rawValue
@@ -86,10 +86,12 @@ final class MenuBarStatusController: NSObject {
     private var animationID: UUID?
     private var outsideClickMonitors: [Any] = []
     private var contentFrame = NSRect.zero
+    private var configuredWidth: CGFloat = 0
+    private var preferencesObservation: NSObjectProtocol?
 
     init(monitor: SystemMonitor) {
         surface = NSHostingView(rootView: MenuBarDrawerSurface(
-            monitor: monitor, arrowX: MenuBarDrawerLayout.width / 2,
+            monitor: monitor, popoverState: RunningApplicationsPopoverState(), arrowX: MenuBarDrawerLayout.width / 2,
             bodyHeight: MenuBarDrawerLayout.height
         ))
         super.init()
@@ -129,6 +131,14 @@ final class MenuBarStatusController: NSObject {
         slidingView.wantsLayer = true
         clipView.addSubview(slidingView)
         slidingView.addSubview(surface)
+        preferencesObservation = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isOpen, self.configuredWidth != MenuBarDrawerLayout.width else { return }
+                _ = self.layoutDrawer()
+            }
+        }
     }
 
     func reassertVisibility() {
@@ -146,7 +156,13 @@ final class MenuBarStatusController: NSObject {
 
     func invalidate() {
         dismissDrawer()
+        if let preferencesObservation { NotificationCenter.default.removeObserver(preferencesObservation) }
+        preferencesObservation = nil
         NSStatusBar.system.removeStatusItem(statusItem)
+    }
+
+    deinit {
+        if let preferencesObservation { NotificationCenter.default.removeObserver(preferencesObservation) }
     }
 
     @objc private func togglePopover(_ sender: Any?) {
@@ -158,28 +174,7 @@ final class MenuBarStatusController: NSObject {
     }
 
     private func showDrawer() {
-        guard let button = statusItem.button, let anchorWindow = button.window,
-              let screen = anchorWindow.screen else { return }
-        let anchor = anchorWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let top = anchorWindow.frame.minY
-        let bodyHeight = min(MenuBarDrawerLayout.height,
-                             top - screen.visibleFrame.minY - MenuBarDrawerLayout.arrowHeight - MenuBarDrawerLayout.bottomPadding)
-        guard bodyHeight > 0 else { return }
-        let size = NSSize(width: MenuBarDrawerLayout.width + MenuBarDrawerLayout.sidePadding * 2,
-                          height: bodyHeight + MenuBarDrawerLayout.arrowHeight + MenuBarDrawerLayout.bottomPadding)
-        let x = min(max(anchor.midX - size.width / 2, screen.visibleFrame.minX), screen.visibleFrame.maxX - size.width)
-        panel.setFrame(NSRect(x: x, y: top - size.height, width: size.width, height: size.height), display: false)
-        panel.contentView?.frame = NSRect(origin: .zero, size: size)
-        slidingView.frame = NSRect(origin: .zero, size: size)
-        surface.frame = slidingView.bounds
-        let arrowX = min(max(anchor.midX - x - MenuBarDrawerLayout.sidePadding, 24), MenuBarDrawerLayout.width - 24)
-        if surface.rootView.arrowX != arrowX || surface.rootView.bodyHeight != bodyHeight {
-            surface.rootView = MenuBarDrawerSurface(monitor: surface.rootView.monitor, arrowX: arrowX, bodyHeight: bodyHeight)
-        }
-        contentFrame = NSRect(x: x + MenuBarDrawerLayout.sidePadding,
-                              y: panel.frame.minY + MenuBarDrawerLayout.bottomPadding,
-                              width: MenuBarDrawerLayout.width,
-                              height: bodyHeight + MenuBarDrawerLayout.arrowHeight)
+        guard layoutDrawer() else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         slidingView.layer?.transform = hiddenTransform
@@ -190,6 +185,38 @@ final class MenuBarStatusController: NSObject {
         panel.displayIfNeeded()
         slideDrawer(opening: true)
         startMonitoringOutsideClicks()
+    }
+
+    @discardableResult
+    private func layoutDrawer() -> Bool {
+        guard let button = statusItem.button, let anchorWindow = button.window,
+              let screen = anchorWindow.screen else { return false }
+        let anchor = anchorWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let top = anchorWindow.frame.minY
+        let bodyHeight = min(MenuBarDrawerLayout.height,
+                             top - screen.visibleFrame.minY - MenuBarDrawerLayout.arrowHeight - MenuBarDrawerLayout.bottomPadding)
+        guard bodyHeight > 0 else { return false }
+        let size = NSSize(width: MenuBarDrawerLayout.width + MenuBarDrawerLayout.sidePadding * 2,
+                          height: bodyHeight + MenuBarDrawerLayout.arrowHeight + MenuBarDrawerLayout.bottomPadding)
+        let x = min(max(anchor.midX - size.width / 2, screen.visibleFrame.minX), screen.visibleFrame.maxX - size.width)
+        panel.setFrame(NSRect(x: x, y: top - size.height, width: size.width, height: size.height), display: false)
+        panel.contentView?.frame = NSRect(origin: .zero, size: size)
+        slidingView.frame = NSRect(origin: .zero, size: size)
+        surface.frame = slidingView.bounds
+        let arrowX = min(max(anchor.midX - x - MenuBarDrawerLayout.sidePadding, 24), MenuBarDrawerLayout.width - 24)
+        if surface.rootView.arrowX != arrowX || surface.rootView.bodyHeight != bodyHeight {
+            surface.rootView = MenuBarDrawerSurface(
+                monitor: surface.rootView.monitor, popoverState: surface.rootView.popoverState,
+                arrowX: arrowX, bodyHeight: bodyHeight
+            )
+        }
+        contentFrame = NSRect(x: x + MenuBarDrawerLayout.sidePadding,
+                              y: panel.frame.minY + MenuBarDrawerLayout.bottomPadding,
+                              width: MenuBarDrawerLayout.width,
+                              height: bodyHeight + MenuBarDrawerLayout.arrowHeight)
+        configuredWidth = MenuBarDrawerLayout.width
+        surface.layoutSubtreeIfNeeded()
+        return true
     }
 
     private var hiddenTransform: CATransform3D {

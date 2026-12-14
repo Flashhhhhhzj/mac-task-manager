@@ -26,6 +26,10 @@ enum AppRuntimePreferences {
     static let hideMainWindowAtLoginKey = "HideMainWindowAtLoginEnabled"
     static let keepRunningAfterWindowCloseKey = "KeepRunningAfterWindowCloseEnabled"
     static let compactMenuBarListKey = "CompactMenuBarListEnabled"
+    static let showProcessPIDKey = "ShowProcessPID"
+    static var showsProcessPID: Bool { UserDefaults.standard.bool(forKey: showProcessPIDKey) }
+    static let processHighlightKey = "ProcessSelectionHighlight"
+    static let menuBarMetricsKey = "MenuBarVisibleMetrics"
     static let hideDockIconKey = "HideDockIconEnabled"
 
     static var hidesDockIcon: Bool {
