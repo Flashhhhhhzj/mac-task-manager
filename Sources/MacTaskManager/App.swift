@@ -4527,7 +4527,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var terminating = false
     private var buttonObservations: [NSKeyValueObservation] = []
     private let windowButtonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-    weak var mainWindow: NSWindow?
+    static let mainWindowTitle = "Mac-TaskManager"
+    private(set) var mainWindow: NSWindow?
+
+    var mainContent: ContentView {
+        ContentView(monitor: monitor, fanControl: fanControl, monitoringLogs: monitoringLogs)
+    }
+
+    private var existingMainWindow: NSWindow? {
+        mainWindow ?? NSApp.windows.first { !($0 is NSPanel) && $0.title == Self.mainWindowTitle }
+    }
 
     override init() {
         // Take ownership before starting any timers or opening shared history.
@@ -4580,9 +4589,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         DispatchQueue.main.async {
             self.fanControl.startBackgroundLoggingIfNeeded()
-            self.configureWindows()
+            if let window = self.existingMainWindow {
+                self.configureMainWindow(window)
+            }
             AppUpdateController.shared.start()
-            // The appearance is finalized by configureWindows(). Creating the
+            // The appearance is finalized by configureMainWindow(). Creating the
             // template status image only afterwards prevents the menu-bar
             // renderer from retaining the launch-time appearance snapshot.
             self.menuBarStatusController = MenuBarStatusController(monitor: self.monitor)
@@ -4615,7 +4626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showMainWindow()
-        return true
+        return false
     }
 
     @MainActor
@@ -4624,25 +4635,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menuBarStatusController?.dismissDrawer()
         if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate(ignoringOtherApps: true)
-        let targetWindow = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) })
-        if let window = targetWindow {
-            if mainWindow == nil {
-                mainWindow = window
-                window.delegate = self
-            }
-            updateWindowControls()
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
-            }
-            window.makeKeyAndOrderFront(nil)
-            if !NSApp.isActive { window.orderFrontRegardless() }
+        let window: NSWindow
+        if let existing = existingMainWindow {
+            window = existing
+            if mainWindow == nil { configureMainWindow(window) }
+        } else {
+            // A background login can leave SwiftUI's WindowGroup without a window.
+            window = NSWindow(contentViewController: NSHostingController(rootView: mainContent))
+            window.title = Self.mainWindowTitle
+            window.isReleasedWhenClosed = false
+            configureMainWindow(window)
+            window.center()
         }
+        updateWindowControls()
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive { window.orderFrontRegardless() }
     }
 
     func closeOrHideMainWindow() {
         if AppRuntimePreferences.keepsRunningAfterWindowClose {
-            let window = mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first(where: { !($0 is NSPanel) })
-            window?.orderOut(nil)
+            existingMainWindow?.orderOut(nil)
         } else {
             NSApp.terminate(nil)
         }
@@ -4660,6 +4673,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let window = notification.object as? NSWindow, window === mainWindow,
               AppRuntimePreferences.hideWhenMinimized else { return }
         window.orderOut(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        buttonObservations.removeAll()
+        mainWindow = nil
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -4719,42 +4738,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func configureWindows() {
-        for window in NSApp.windows {
-            guard window.canBecomeMain, !(window is NSPanel) else { continue }
-            self.mainWindow = window
-            window.delegate = self
-            window.level = AppRuntimePreferences.alwaysOnTop ? .floating : .normal
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-            window.hasShadow = true
-            window.isOpaque = true
-            window.backgroundColor = NSColor.windowBackgroundColor
-            window.isMovableByWindowBackground = true
-            window.contentView?.wantsLayer = true
-            window.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            window.contentView?.layer?.cornerRadius = 0
-            window.contentView?.layer?.masksToBounds = false
-            window.contentView?.superview?.wantsLayer = true
-            window.contentView?.superview?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            window.contentView?.superview?.layer?.cornerRadius = 0
-            window.contentView?.superview?.layer?.masksToBounds = false
-            window.contentViewController?.view.wantsLayer = true
-            window.contentViewController?.view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            window.contentViewController?.view.layer?.cornerRadius = 0
-            window.contentViewController?.view.layer?.masksToBounds = false
-            updateWindowControls()
-            window.minSize = NSSize(
-                width: TaskManagerStyle.minContentWidth + TaskManagerStyle.shadowMargin * 2,
-                height: TaskManagerStyle.minContentHeight + TaskManagerStyle.shadowMargin * 2
-            )
-            window.setContentSize(NSSize(
-                width: TaskManagerStyle.contentWidth + TaskManagerStyle.shadowMargin * 2,
-                height: TaskManagerStyle.contentHeight + TaskManagerStyle.shadowMargin * 2
-            ))
-            window.invalidateShadow()
-        }
+    private func configureMainWindow(_ window: NSWindow) {
+        self.mainWindow = window
+        window.delegate = self
+        window.level = AppRuntimePreferences.alwaysOnTop ? .floating : .normal
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.hasShadow = true
+        window.isOpaque = true
+        window.backgroundColor = NSColor.windowBackgroundColor
+        window.isMovableByWindowBackground = true
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        window.contentView?.layer?.cornerRadius = 0
+        window.contentView?.layer?.masksToBounds = false
+        window.contentView?.superview?.wantsLayer = true
+        window.contentView?.superview?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        window.contentView?.superview?.layer?.cornerRadius = 0
+        window.contentView?.superview?.layer?.masksToBounds = false
+        window.contentViewController?.view.wantsLayer = true
+        window.contentViewController?.view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        window.contentViewController?.view.layer?.cornerRadius = 0
+        window.contentViewController?.view.layer?.masksToBounds = false
+        updateWindowControls()
+        window.minSize = NSSize(
+            width: TaskManagerStyle.minContentWidth + TaskManagerStyle.shadowMargin * 2,
+            height: TaskManagerStyle.minContentHeight + TaskManagerStyle.shadowMargin * 2
+        )
+        window.setContentSize(NSSize(
+            width: TaskManagerStyle.contentWidth + TaskManagerStyle.shadowMargin * 2,
+            height: TaskManagerStyle.contentHeight + TaskManagerStyle.shadowMargin * 2
+        ))
+        window.invalidateShadow()
         AppTheme.applyToApplication(AppTheme.current)
     }
 }
@@ -4764,12 +4780,8 @@ struct MacTaskManagerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        WindowGroup("Mac-TaskManager") {
-            ContentView(
-                monitor: appDelegate.monitor,
-                fanControl: appDelegate.fanControl,
-                monitoringLogs: appDelegate.monitoringLogs
-            )
+        WindowGroup(AppDelegate.mainWindowTitle) {
+            appDelegate.mainContent
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(
